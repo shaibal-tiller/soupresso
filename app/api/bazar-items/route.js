@@ -60,8 +60,10 @@ export async function GET(request) {
             ORDER BY bpi.for_date DESC, bpi.id DESC
             LIMIT 1
          ) rp ON true
+        LEFT JOIN bazar_categories bcat ON bcat.name = bi.category
         ${includeInactive ? '' : 'WHERE bi.active = true'}
-        ORDER BY bi.category ASC, bi.sort_order ASC, bi.name ASC`
+        -- categories in the order set on the Categories screen (same order as /api/bazar-categories)
+        ORDER BY bcat.sort_order ASC NULLS LAST, bcat.group_name ASC NULLS LAST, bi.category ASC, bi.sort_order ASC, bi.name ASC`
     );
     return NextResponse.json({ items: rows });
   } catch (err) {

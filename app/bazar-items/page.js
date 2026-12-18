@@ -319,6 +319,33 @@ export default function BazarItemsPage() {
     }
   }
 
+  // Move a category up (-1) or down (+1). The new order is shown at once and saved as a whole list;
+  // if the save fails the list is put back and the reason shown.
+  async function moveCategory(index, dir) {
+    const j = index + dir;
+    if (j < 0 || j >= categories.length) return;
+    setCategoryError(null);
+    const before = categories;
+    const next = [...categories];
+    [next[index], next[j]] = [next[j], next[index]];
+    setCategories(next);
+    try {
+      const res = await fetch(CATEGORIES_URL, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order: next.map((c) => c.id) }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to save the order');
+      }
+      invalidateAll();
+    } catch (err) {
+      setCategories(before);
+      setCategoryError(err.message);
+    }
+  }
+
   async function addCategoryFromManage() {
     const name = manageNewCategory.trim();
     if (!name) return;
@@ -654,9 +681,22 @@ export default function BazarItemsPage() {
         <div className="modal-overlay" onClick={() => setShowManageCategories(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
             <h3>{t('Manage categories')}</h3>
+            <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text3)' }}>{t('The order here is the order of the category buttons everywhere.')}</p>
             <div style={{ maxHeight: '50vh', overflowY: 'auto', marginTop: 10 }}>
-              {categories.map((c) => (
+              {categories.map((c, idx) => (
                 <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 0', borderBottom: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexShrink: 0 }}>
+                    <button
+                      type="button" onClick={() => moveCategory(idx, -1)} disabled={idx === 0}
+                      title={t('Move up')} aria-label={t('Move up')}
+                      style={{ border: '1px solid var(--border2)', background: 'var(--bg2)', borderRadius: 4, fontSize: 10, lineHeight: 1, padding: '3px 6px', cursor: idx === 0 ? 'default' : 'pointer', opacity: idx === 0 ? 0.3 : 1 }}
+                    >▲</button>
+                    <button
+                      type="button" onClick={() => moveCategory(idx, 1)} disabled={idx === categories.length - 1}
+                      title={t('Move down')} aria-label={t('Move down')}
+                      style={{ border: '1px solid var(--border2)', background: 'var(--bg2)', borderRadius: 4, fontSize: 10, lineHeight: 1, padding: '3px 6px', cursor: idx === categories.length - 1 ? 'default' : 'pointer', opacity: idx === categories.length - 1 ? 0.3 : 1 }}
+                    >▼</button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setIconPickerFor({ type: 'category', id: c.id })}
