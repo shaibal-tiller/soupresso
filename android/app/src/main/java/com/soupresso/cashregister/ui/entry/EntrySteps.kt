@@ -811,3 +811,28 @@ internal fun ReviewStep(state: EntryState, vm: EntryViewModel, readOnly: Boolean
     }
     OutlinedButton(onClick = { vm.setStep(WizardStep.BHANGTI) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Back") }
 }
+
+
+/** Shown in place of a step whose data (catalog, accounts, bazar lists…) is still arriving, or failed to. */
+@Composable
+internal fun BackgroundWaitCard(state: EntryState, vm: EntryViewModel) {
+    SoupressoCard {
+        if (state.backgroundError != null) {
+            InsightBanner(state.backgroundError, InsightType.Warning)
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { vm.retryBackground() }, modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandGreen, contentColor = Color.White),
+            ) { Text("Retry") }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(22.dp), color = BrandGreen, strokeWidth = 2.5.dp)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Loading the rest of this day…", fontWeight = FontWeight.SemiBold)
+                    Hint("Catalog, accounts and bazar lists. You can keep counting the box meanwhile.")
+                }
+            }
+        }
+    }
+}

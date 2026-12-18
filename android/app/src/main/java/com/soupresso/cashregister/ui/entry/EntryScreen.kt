@@ -297,7 +297,8 @@ fun EntryScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        when (steps[page]) {
+                        val waiting = steps[page] != WizardStep.BOX_COUNT && (state.backgroundLoading || state.backgroundError != null)
+                        if (waiting) BackgroundWaitCard(state, vm) else when (steps[page]) {
                             WizardStep.BOX_COUNT -> BoxCountStep(state, vm)
                             WizardStep.BAZAR -> BazarStep(state, vm)
                             WizardStep.SALES -> SalesStep(state, vm)

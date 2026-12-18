@@ -23,6 +23,10 @@ enum class WizardStep { BOX_COUNT, BAZAR, SALES, TALLY, BAZAR_ADVANCE, BHANGTI, 
 
 data class EntryState(
     val loading: Boolean = true,
+    // The Box count opens as soon as the day's own entry arrives; the catalog, accounts, bazar plans, relay and
+    // cash balance load behind it. While this is true the later steps show a loading card and Save is blocked.
+    val backgroundLoading: Boolean = true,
+    val backgroundError: String? = null,
     val saving: Boolean = false,
     val error: String? = null,
     val saveError: String? = null,
@@ -312,128 +316,206 @@ class EntryViewModel(app: Application) : AndroidViewModel(app) {
         entryBody != null && accountsBody != null && bazarBody != null && relayBody != null &&
             actualPlanBody != null && plannedTodayBody != null && plannedTomorrowBody != null && recurringBody != null
 
+    private var loadGeneration = 0
+
     fun loadEntry(date: String) {
+        val generation = ++loadGeneration
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null, date = date, isDirty = false) }
+            _state.update { it.copy(loading = true, backgroundLoading = true, backgroundError = null, error = null, date = date, isDirty = false) }
             try {
-                val tomorrow = shiftDateStr(date, 1)
-                val cacheKey = "entry_detail_$date"
                 // Fresh data every time we open a day: the numbers here drive cash decisions, so we never
                 // trust an old in-memory copy over the server.
+                // Start everything at once, but wait only for the day's own entry before showing the Box count.
                 val entryD = async { ApiClient.entries().getEntry(date) }
-                val accountsD = async { ApiClient.paymentAccounts().getAccounts(date) }
-                val bazarD = async { ApiClient.bazar().getItems() }
-                val relayD = async { ApiClient.paymentAccounts().getRelay(date) }
-                val actualPlanD = async { ApiClient.bazar().getPlan(date, "actual") }
-                val plannedTodayD = async { ApiClient.bazar().getPlan(date, "planned") }
-                val plannedTomorrowD = async { ApiClient.bazar().getPlan(tomorrow, "planned") }
-                val recurringD = async { ApiClient.bazar().getRecurring() }
-                val cashD = async {
-                    try { ApiClient.cashInHand().get(shiftDateStr(date, -1), shiftDateStr(date, -1)).body() } catch (_: Exception) { null }
-                }
-                val bundle = EntryCached(
-                    entryD.await().body(), accountsD.await().body(), bazarD.await().body(),
-                    relayD.await().body(), actualPlanD.await().body(), plannedTodayD.await().body(),
-                    plannedTomorrowD.await().body(), recurringD.await().body(),
-                )
-                if (!bundle.isComplete()) {
+                val rest = startBackgroundRequests(date)
+                val entryBody = entryD.await().body()
+                if (entryBody == null) {
                     _state.update { it.copy(loading = false, error = "Could not load this day. Check your connection and retry.") }
                     return@launch
                 }
-                AppCache.put(cacheKey, bundle)
-
-                val accounts = (bundle.accountsBody!!.accounts).filter { it.active || it.todaySales > 0 }
-                val catalog = bundle.bazarBody!!.items
-                val relay = bundle.relayBody!!.payments
-                val carry = bundle.entryBody!!.carryForward
-                val existingEntry = bundle.entryBody.entry
-                val existingAccountSales = bundle.entryBody.accountSales
-                val cash = cashD.await()
-                val prevLedger = cash?.ledger?.firstOrNull()
-                val cashOpening: Double? = when {
-                    prevLedger != null -> prevLedger.closingBalance
-                    cash?.settings?.startingDate == date -> cash?.settings?.startingBalance
-                    else -> null
-                }
-
-                val denoms = STANDARD_DENOMINATIONS.associateWith { d ->
-                    existingEntry?.denominations?.get(d.toString()) ?: 0
-                }
-                val boxMode = if (existingEntry != null && existingEntry.denominations == null) "total" else "denom"
-
-                // Saved next-bhangti breakdown becomes the user's explicit choices; with none saved the
-                // live defaults apply (marked ≤ ৳20, quantities from today's count).
-                val savedBhangti = existingEntry?.nextBhangtiDenominations
-                val bhangtiOverrides: Map<Int, BhangtiDenomEntry> = savedBhangti
-                    ?.entries?.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }?.toMap() ?: emptyMap()
-                val nextBhangtiMode = if (existingEntry != null && savedBhangti == null) "total" else "denom"
-
-                // Today's actual list: the saved actual list, or yesterday's plan for today to correct
-                val actualStartRows = bundle.actualPlanBody!!.items.ifEmpty { bundle.plannedTodayBody!!.items }
-                val actualLines = planItemsToLines(actualStartRows, catalog)
-
-                // Tomorrow's plan: saved plan, else the recurring defaults (auto fare, nasta…)
-                val plannedSaved = bundle.plannedTomorrowBody!!.items
-                val plannedLines = if (plannedSaved.isNotEmpty()) planItemsToLines(plannedSaved, catalog)
-                else recurringItemsToLines(bundle.recurringBody!!.items, catalog)
-
-                val savedActual = existingEntry?.bazarActualCost ?: 0.0
-                val savedNext = existingEntry?.nextBazarAdvance ?: 0.0
-                // Reconstruct the manual adjustment so reopening a saved day shows the saved totals.
-                val actualAdjustment = if (existingEntry != null) savedActual - actualLines.sumOf { it.lineTotal } else 0.0
-                val nextAdjustment = if (existingEntry != null) savedNext - plannedLines.sumOf { it.lineTotal } else 0.0
-
-                val accountSalesInput = accounts.associate { acc ->
-                    acc.id to (existingAccountSales.firstOrNull { it.accountId == acc.id }?.amount?.takeIf { it != 0.0 }?.let(::fmt2) ?: "")
-                }
-
-                val localDraft = loadDraftFromPrefs(date)
-                fun money(v: Double?) = v?.takeIf { it != 0.0 }?.let(::fmt2) ?: ""
-
-                _state.update { s ->
-                    s.copy(
-                        loading = false,
-                        isOffDay = existingEntry?.isOffDay ?: false,
-                        boxMode = boxMode,
-                        denominations = denoms,
-                        totalDirect = if (boxMode == "total") money(existingEntry?.totalCounted) else "",
-                        bhangtiFromHome = money(existingEntry?.bhangtiFromHome),
-                        bazarCatalog = catalog,
-                        bazarAdvanceReceived = money(existingEntry?.bazarAdvanceReceived ?: carry?.bazarAdvanceReceived),
-                        actualLines = actualLines,
-                        actualEntryMode = if (actualLines.isNotEmpty()) "items" else "simple",
-                        actualAdjustment = money(actualAdjustment.takeIf { Math.abs(it) > 0.004 }),
-                        actualSimpleAmount = money(savedActual),
-                        bazarTakenFromBox = money(existingEntry?.bazarTakenFromBox),
-                        otherCashOutBeforeCounting = money(existingEntry?.otherCashOutBeforeCounting),
-                        openingBhangti = money(existingEntry?.openingBhangti ?: carry?.openingBhangti),
-                        accounts = accounts,
-                        accountSalesInput = accountSalesInput,
-                        relayPayments = relay,
-                        plannedLines = plannedLines,
-                        plannedEntryMode = if (plannedLines.isNotEmpty()) "items" else "simple",
-                        nextAdjustment = money(nextAdjustment.takeIf { Math.abs(it) > 0.004 }),
-                        nextSimpleAmount = money(savedNext),
-                        nextBhangtiMode = nextBhangtiMode,
-                        nextBhangti = money(existingEntry?.nextBhangti),
-                        nextBhangtiDenominations = bhangtiOverrides,
-                        notes = existingEntry?.notes ?: "",
-                        closedBy = existingEntry?.closedBy?.toSet() ?: emptySet(),
-                        cashInHandOpening = cashOpening,
-                        cashTransfersToday = bundle.accountsBody.cashTransfersNetToday,
-                        carryOpeningBhangti = carry?.openingBhangti ?: 0.0,
-                        carryBazarAdvance = carry?.bazarAdvanceReceived ?: 0.0,
-                        carryFromDate = carry?.fromDate,
-                        step = WizardStep.BOX_COUNT,
-                        isDirty = false,
-                        pendingDraft = localDraft,
-                        tallyRows = emptyList(),
-                        tallyError = null,
-                    )
-                }
+                if (generation != loadGeneration) return@launch
+                showEntryNow(date, entryBody)
                 loadTally(date)
+                finishBackground(date, generation, entryBody, rest)
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = "Failed to load: ${e.message}") }
+            }
+        }
+    }
+
+    /** Everything except the entry itself — fetched in parallel while the Box count is already on screen. */
+    private class BackgroundRequests(
+        val accounts: kotlinx.coroutines.Deferred<retrofit2.Response<PaymentAccountsResponse>>,
+        val bazar: kotlinx.coroutines.Deferred<retrofit2.Response<BazarItemsResponse>>,
+        val relay: kotlinx.coroutines.Deferred<retrofit2.Response<BkashRelayResponse>>,
+        val actualPlan: kotlinx.coroutines.Deferred<retrofit2.Response<BazarPlanResponse>>,
+        val plannedToday: kotlinx.coroutines.Deferred<retrofit2.Response<BazarPlanResponse>>,
+        val plannedTomorrow: kotlinx.coroutines.Deferred<retrofit2.Response<BazarPlanResponse>>,
+        val recurring: kotlinx.coroutines.Deferred<retrofit2.Response<BazarRecurringResponse>>,
+        val cash: kotlinx.coroutines.Deferred<CashInHandResponse?>,
+    )
+
+    private fun kotlinx.coroutines.CoroutineScope.startBackgroundRequests(date: String): BackgroundRequests {
+        val tomorrow = shiftDateStr(date, 1)
+        return BackgroundRequests(
+            accounts = async { ApiClient.paymentAccounts().getAccounts(date) },
+            bazar = async { ApiClient.bazar().getItems() },
+            relay = async { ApiClient.paymentAccounts().getRelay(date) },
+            actualPlan = async { ApiClient.bazar().getPlan(date, "actual") },
+            plannedToday = async { ApiClient.bazar().getPlan(date, "planned") },
+            plannedTomorrow = async { ApiClient.bazar().getPlan(tomorrow, "planned") },
+            recurring = async { ApiClient.bazar().getRecurring() },
+            cash = async { try { ApiClient.cashInHand().get(shiftDateStr(date, -1), shiftDateStr(date, -1)).body() } catch (_: Exception) { null } },
+        )
+    }
+
+    private fun money(v: Double?) = v?.takeIf { it != 0.0 }?.let(::fmt2) ?: ""
+
+    /** Phase 1: the fields that come from the day's own entry — enough for the Box count and Bhangti. */
+    private fun showEntryNow(date: String, entryBody: EntryApiResponse) {
+        val existingEntry = entryBody.entry
+        val carry = entryBody.carryForward
+        val denoms = STANDARD_DENOMINATIONS.associateWith { d -> existingEntry?.denominations?.get(d.toString()) ?: 0 }
+        val boxMode = if (existingEntry != null && existingEntry.denominations == null) "total" else "denom"
+        // Saved next-bhangti breakdown becomes the user's explicit choices; with none saved the
+        // live defaults apply (marked ≤ ৳20, quantities from today's count).
+        val savedBhangti = existingEntry?.nextBhangtiDenominations
+        val bhangtiOverrides: Map<Int, BhangtiDenomEntry> = savedBhangti
+            ?.entries?.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }?.toMap() ?: emptyMap()
+        val nextBhangtiMode = if (existingEntry != null && savedBhangti == null) "total" else "denom"
+
+        _state.update { s ->
+            s.copy(
+                loading = false,
+                isOffDay = existingEntry?.isOffDay ?: false,
+                boxMode = boxMode,
+                denominations = denoms,
+                totalDirect = if (boxMode == "total") money(existingEntry?.totalCounted) else "",
+                bhangtiFromHome = money(existingEntry?.bhangtiFromHome),
+                bazarAdvanceReceived = money(existingEntry?.bazarAdvanceReceived ?: carry?.bazarAdvanceReceived),
+                bazarTakenFromBox = money(existingEntry?.bazarTakenFromBox),
+                otherCashOutBeforeCounting = money(existingEntry?.otherCashOutBeforeCounting),
+                openingBhangti = money(existingEntry?.openingBhangti ?: carry?.openingBhangti),
+                nextBhangtiMode = nextBhangtiMode,
+                nextBhangti = money(existingEntry?.nextBhangti),
+                nextBhangtiDenominations = bhangtiOverrides,
+                notes = existingEntry?.notes ?: "",
+                closedBy = existingEntry?.closedBy?.toSet() ?: emptySet(),
+                carryOpeningBhangti = carry?.openingBhangti ?: 0.0,
+                carryBazarAdvance = carry?.bazarAdvanceReceived ?: 0.0,
+                carryFromDate = carry?.fromDate,
+                // not known yet — cleared so nothing from the previously open day lingers
+                bazarCatalog = emptyList(), actualLines = emptyList(), plannedLines = emptyList(),
+                actualEntryMode = "simple", plannedEntryMode = "simple",
+                actualAdjustment = "", nextAdjustment = "",
+                actualSimpleAmount = money(existingEntry?.bazarActualCost),
+                nextSimpleAmount = money(existingEntry?.nextBazarAdvance),
+                accounts = emptyList(), accountSalesInput = emptyMap(), relayPayments = emptyList(),
+                cashInHandOpening = null, cashTransfersToday = 0.0,
+                step = WizardStep.BOX_COUNT,
+                isDirty = false,
+                pendingDraft = null,
+                tallyRows = emptyList(),
+                tallyError = null,
+            )
+        }
+    }
+
+    private var backgroundJob: kotlinx.coroutines.Job? = null
+
+    /** Phase 2: wait for the rest and fill in what depends on it. Edits made meanwhile (Box, Bhangti…) are kept. */
+    private suspend fun finishBackground(date: String, generation: Int, entryBody: EntryApiResponse, r: BackgroundRequests) {
+        try {
+            val accountsBody = r.accounts.await().body()
+            val bazarBody = r.bazar.await().body()
+            val relayBody = r.relay.await().body()
+            val actualPlanBody = r.actualPlan.await().body()
+            val plannedTodayBody = r.plannedToday.await().body()
+            val plannedTomorrowBody = r.plannedTomorrow.await().body()
+            val recurringBody = r.recurring.await().body()
+            val cash = r.cash.await()
+            if (generation != loadGeneration) return
+            // A failed request (null body) must never become "empty" data — that is how an expired session
+            // once turned into an empty catalog. Show a retry instead and keep Save blocked.
+            if (accountsBody == null || bazarBody == null || relayBody == null || actualPlanBody == null ||
+                plannedTodayBody == null || plannedTomorrowBody == null || recurringBody == null) {
+                _state.update { it.copy(backgroundLoading = false, backgroundError = "Couldn't load the rest of this day (catalog, accounts, bazar lists). Check your connection and retry.") }
+                return
+            }
+            AppCache.put("entry_detail_$date", EntryCached(entryBody, accountsBody, bazarBody, relayBody, actualPlanBody, plannedTodayBody, plannedTomorrowBody, recurringBody))
+
+            val accounts = accountsBody.accounts.filter { it.active || it.todaySales > 0 }
+            val catalog = bazarBody.items
+            val existingEntry = entryBody.entry
+            val prevLedger = cash?.ledger?.firstOrNull()
+            val cashOpening: Double? = when {
+                prevLedger != null -> prevLedger.closingBalance
+                cash?.settings?.startingDate == date -> cash?.settings?.startingBalance
+                else -> null
+            }
+            // Today's actual list: the saved actual list, or yesterday's plan for today to correct
+            val actualStartRows = actualPlanBody.items.ifEmpty { plannedTodayBody.items }
+            val actualLines = planItemsToLines(actualStartRows, catalog)
+            // Tomorrow's plan: saved plan, else the recurring defaults (auto fare, nasta…)
+            val plannedSaved = plannedTomorrowBody.items
+            val plannedLines = if (plannedSaved.isNotEmpty()) planItemsToLines(plannedSaved, catalog)
+            else recurringItemsToLines(recurringBody.items, catalog)
+            val savedActual = existingEntry?.bazarActualCost ?: 0.0
+            val savedNext = existingEntry?.nextBazarAdvance ?: 0.0
+            // Reconstruct the manual adjustment so reopening a saved day shows the saved totals.
+            val actualAdjustment = if (existingEntry != null) savedActual - actualLines.sumOf { it.lineTotal } else 0.0
+            val nextAdjustment = if (existingEntry != null) savedNext - plannedLines.sumOf { it.lineTotal } else 0.0
+            val accountSalesInput = accounts.associate { acc ->
+                acc.id to (entryBody.accountSales.firstOrNull { it.accountId == acc.id }?.amount?.takeIf { it != 0.0 }?.let(::fmt2) ?: "")
+            }
+            val localDraft = loadDraftFromPrefs(date)
+
+            _state.update { s ->
+                s.copy(
+                    backgroundLoading = false,
+                    backgroundError = null,
+                    bazarCatalog = catalog,
+                    actualLines = actualLines,
+                    actualEntryMode = if (actualLines.isNotEmpty()) "items" else "simple",
+                    actualAdjustment = money(actualAdjustment.takeIf { Math.abs(it) > 0.004 }),
+                    accounts = accounts,
+                    accountSalesInput = accountSalesInput,
+                    relayPayments = relayBody.payments,
+                    plannedLines = plannedLines,
+                    plannedEntryMode = if (plannedLines.isNotEmpty()) "items" else "simple",
+                    nextAdjustment = money(nextAdjustment.takeIf { Math.abs(it) > 0.004 }),
+                    cashInHandOpening = cashOpening,
+                    cashTransfersToday = accountsBody.cashTransfersNetToday,
+                    // Offer the saved draft only if nothing was typed meanwhile — restoring it would overwrite that.
+                    pendingDraft = if (s.isDirty) null else localDraft,
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(backgroundLoading = false, backgroundError = "Couldn't load the rest of this day: ${e.message ?: "network"}") }
+        }
+    }
+
+    /** Retry after the background part failed. The Box count the user already typed is left alone. */
+    fun retryBackground() {
+        val s = _state.value
+        val generation = loadGeneration
+        backgroundJob?.cancel()
+        backgroundJob = viewModelScope.launch {
+            _state.update { it.copy(backgroundLoading = true, backgroundError = null) }
+            try {
+                val entryBody = ApiClient.entries().getEntry(s.date).body()
+                if (entryBody == null) {
+                    _state.update { it.copy(backgroundLoading = false, backgroundError = "Couldn't load the rest of this day. Check your connection and retry.") }
+                    return@launch
+                }
+                val rest = startBackgroundRequests(s.date)
+                finishBackground(s.date, generation, entryBody, rest)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(backgroundLoading = false, backgroundError = "Couldn't load the rest of this day: ${e.message ?: "network"}") }
             }
         }
     }
@@ -646,6 +728,11 @@ class EntryViewModel(app: Application) : AndroidViewModel(app) {
     fun save() {
         val s = _state.value
         if (s.saving) return
+        if (s.backgroundLoading || s.backgroundError != null) {
+            // Never save before accounts / bazar lists are in: their absence would be saved as "none".
+            _state.update { it.copy(saveError = "Still loading the rest of this day — wait a moment, then save.") }
+            return
+        }
         if (!s.isOffDay) s.tallyRows.firstOrNull { it.touched && it.error() != null }?.let { bad ->
             _state.update { it.copy(saveError = "Sales tally — ${bad.name}: ${bad.error()}") }
             return
