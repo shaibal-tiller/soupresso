@@ -45,8 +45,23 @@ interface BazarApi {
     @GET("api/bazar-recurring-items")
     suspend fun getRecurring(): Response<BazarRecurringResponse>
 
+    // the catalog screen needs hidden (inactive) items too; the entry wizard only wants active ones
+    @GET("api/bazar-items?all=1")
+    suspend fun getAllItems(): Response<BazarItemsResponse>
+
     @GET("api/bazar-categories")
     suspend fun getCategories(): Response<BazarCategoriesResponse>
+
+    @POST("api/bazar-categories")
+    suspend fun createCategory(@Body body: Map<String, Any>): Response<Map<String, Any>>
+
+    /** { id, name?, icon? } renames / re-icons; { order: [ids] } saves the category order. */
+    @PATCH("api/bazar-categories")
+    suspend fun updateCategory(@Body body: Map<String, Any>): Response<Map<String, Any>>
+
+    /** Only succeeds for an empty category; otherwise 409. */
+    @DELETE("api/bazar-categories")
+    suspend fun deleteCategory(@Query("id") id: Int): Response<Map<String, Any>>
 }
 
 interface DashboardApi {

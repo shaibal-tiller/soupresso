@@ -85,7 +85,7 @@ class BazarItemsViewModel : ViewModel() {
                 _state.update { it.copy(loading = true, error = null) }
             }
             try {
-                val itemsResp = ApiClient.bazar().getItems()
+                val itemsResp = ApiClient.bazar().getAllItems()
                 val catResp = ApiClient.bazar().getCategories()
                 val items = itemsResp.body()?.items ?: emptyList()
                 val cats = catResp.body()?.categories ?: emptyList()
@@ -122,12 +122,55 @@ class BazarItemsViewModel : ViewModel() {
                 val resp = if (id == null) ApiClient.bazar().saveItem(body.filterValues { it != null }.mapValues { it.value!! })
                            else ApiClient.bazar().updateItem(body.filterValues { it != null }.mapValues { it.value!! })
                 if (resp.isSuccessful) { _state.update { it.copy(actionOk = if (id == null) "Item created" else "Item updated") }; AppCache.invalidate("bazar_items"); load() }
-                else {
-                    val server = try { resp.errorBody()?.string()?.let { Regex("\"error\"\\s*:\\s*\"([^\"]+)\"").find(it)?.groupValues?.get(1) } } catch (_: Exception) { null }
-                    _state.update { it.copy(actionError = server ?: "Save failed (${resp.code()})") }
-                }
+                else _state.update { it.copy(actionError = serverError(resp, "Save failed")) }
             } catch (e: Exception) { _state.update { it.copy(actionError = e.message) } }
         }
+    }
+
+    // ── Categories (add / rename / re-icon / remove / reorder) ──────────────────
+
+    private fun serverError(resp: retrofit2.Response<*>, fallback: String): String =
+        try { resp.errorBody()?.string()?.let { Regex("\"error\"\\s*:\\s*\"([^\"]+)\"").find(it)?.groupValues?.get(1) } } catch (_: Exception) { null }
+            ?: "$fallback (${resp.code()})"
+
+    /** Runs one category change; on success the lists are reloaded, on failure the reason is shown. */
+    private fun categoryAction(ok: String?, fallback: String, block: suspend () -> retrofit2.Response<*>) {
+        viewModelScope.launch {
+            try {
+                val resp = block()
+                if (resp.isSuccessful) {
+                    AppCache.invalidate("bazar_items")
+                    _state.update { it.copy(actionOk = ok) }
+                    load()
+                } else {
+                    _state.update { it.copy(actionError = serverError(resp, fallback)) }
+                    load() // put the list back as the server has it
+                }
+            } catch (e: Exception) { _state.update { it.copy(actionError = e.message ?: fallback) }; load() }
+        }
+    }
+
+    fun addCategory(name: String, icon: String) = categoryAction("Category added", "Couldn't add the category") {
+        ApiClient.bazar().createCategory(buildMap { put("name", name.trim()); if (icon.isNotBlank()) put("icon", icon.trim()) })
+    }
+
+    fun editCategory(cat: BazarCategory, name: String, icon: String) = categoryAction("Category updated", "Couldn't update the category") {
+        ApiClient.bazar().updateCategory(mapOf("id" to cat.id, "name" to name.trim(), "icon" to icon.trim()))
+    }
+
+    fun deleteCategory(cat: BazarCategory) = categoryAction("Category removed", "Couldn't remove the category") {
+        ApiClient.bazar().deleteCategory(cat.id)
+    }
+
+    /** Moves a category one place up or down and saves the whole order (shown at once, reloaded if the save fails). */
+    fun moveCategory(cat: BazarCategory, up: Boolean) {
+        val list = _state.value.categories.toMutableList()
+        val i = list.indexOfFirst { it.id == cat.id }
+        val j = if (up) i - 1 else i + 1
+        if (i < 0 || j !in list.indices) return
+        list[i] = list[j].also { list[j] = list[i] }
+        _state.update { it.copy(categories = list) }
+        categoryAction(null, "Couldn't save the order") { ApiClient.bazar().updateCategory(mapOf("order" to list.map { it.id })) }
     }
 
     fun toggleFrequent(item: BazarItem) {
@@ -153,6 +196,7 @@ fun BazarItemsScreen(
     val filtered by vm.filtered.collectAsState()
     var showAddForm by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<BazarItem?>(null) }
+    var showCategories by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.actionOk) {
         if (state.actionOk != null) { kotlinx.coroutines.delay(2000); vm.clearResult() }
@@ -164,6 +208,7 @@ fun BazarItemsScreen(
                 title = "Bazar Catalog",
                 onMenuClick = onOpenDrawer,
                 actions = {
+                    IconButton(onClick = { showCategories = true }) { Icon(Icons.Default.Category, contentDescription = "Categories") }
                     IconButton(onClick = { vm.load() }) { Icon(Icons.Default.Refresh, contentDescription = "Refresh") }
                 }
             )
@@ -248,6 +293,8 @@ fun BazarItemsScreen(
                 }
             }
         }
+
+        if (showCategories) ManageCategoriesSheet(state, vm, onDismiss = { showCategories = false })
 
         if (showAddForm) {
             ItemFormSheet(
@@ -455,4 +502,102 @@ private fun ItemFormSheet(
             ) { Text(if (item == null) "Add Item" else "Save Changes") }
         }
     }
+}
+
+
+// ── Manage categories ─────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManageCategoriesSheet(state: BazarItemsUiState, vm: BazarItemsViewModel, onDismiss: () -> Unit) {
+    var editing by remember { mutableStateOf<BazarCategory?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = { adding = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandGreen, contentColor = Color.White),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Add") }
+            }
+            Text(
+                "The order here is the order of the category buttons everywhere (this screen and the bazar picker). " +
+                    "A category can only be removed once it has no items.",
+                style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary, modifier = Modifier.padding(vertical = 6.dp),
+            )
+            state.actionError?.let { InsightBanner(it, InsightType.Error); Spacer(Modifier.height(6.dp)) }
+
+            state.categories.forEachIndexed { i, c ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        IconButton(onClick = { vm.moveCategory(c, up = true) }, enabled = i > 0, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.KeyboardArrowUp, "Move up")
+                        }
+                        IconButton(onClick = { vm.moveCategory(c, up = false) }, enabled = i < state.categories.lastIndex, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.KeyboardArrowDown, "Move down")
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(c.icon?.takeIf { it.isNotBlank() } ?: "🗂️", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(c.name, fontWeight = FontWeight.SemiBold)
+                        Text("${c.itemCount} item${if (c.itemCount == 1) "" else "s"}", style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary)
+                    }
+                    IconButton(onClick = { editing = c }) { Icon(Icons.Default.Edit, "Edit", tint = appColors.textSecondary) }
+                }
+                HorizontalDivider()
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+    if (adding) CategoryDialog(null, state, onDismiss = { adding = false }, onSave = { n, ic -> vm.addCategory(n, ic); adding = false }, onDelete = null)
+    editing?.let { c ->
+        CategoryDialog(c, state, onDismiss = { editing = null },
+            onSave = { n, ic -> vm.editCategory(c, n, ic); editing = null },
+            onDelete = { vm.deleteCategory(c); editing = null })
+    }
+}
+
+@Composable
+private fun CategoryDialog(cat: BazarCategory?, state: BazarItemsUiState, onDismiss: () -> Unit, onSave: (String, String) -> Unit, onDelete: (() -> Unit)?) {
+    var name by remember { mutableStateOf(cat?.name ?: "") }
+    var icon by remember { mutableStateOf(cat?.icon ?: "") }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val taken = state.categories.any { it.id != cat?.id && it.name.equals(name.trim(), ignoreCase = true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (cat == null) "Add category" else "Edit category") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, isError = taken, modifier = Modifier.fillMaxWidth(),
+                    supportingText = if (taken) ({ Text("A category with that name already exists") }) else null)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(icon, { icon = it }, label = { Text("Icon (an emoji)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (cat != null) {
+                    Text("Renaming also renames it on all ${cat.itemCount} of its items.", style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary, modifier = Modifier.padding(top = 6.dp))
+                }
+                if (cat != null && onDelete != null) {
+                    Spacer(Modifier.height(10.dp))
+                    when {
+                        cat.itemCount > 0 -> Text("Can't remove — it still has ${cat.itemCount} item${if (cat.itemCount == 1) "" else "s"}. Move or remove them first.", style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary)
+                        confirmDelete -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Remove this category?", Modifier.weight(1f), color = RedNegative)
+                            TextButton(onClick = { confirmDelete = false }) { Text("No") }
+                            TextButton(onClick = onDelete) { Text("Remove", color = RedNegative) }
+                        }
+                        else -> TextButton(onClick = { confirmDelete = true }) { Text("Remove category", color = RedNegative) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(name.trim(), icon.trim()) }, enabled = name.isNotBlank() && !taken) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

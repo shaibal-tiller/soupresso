@@ -210,6 +210,7 @@ data class BazarCategory(
     val icon: String? = null,
     @SerializedName("sort_order") val sortOrder: Int = 0,
     @SerializedName("group_name") val groupName: String? = null,
+    @SerializedName("item_count") val itemCount: Int = 0,
 )
 
 data class BazarCategoriesResponse(val categories: List<BazarCategory> = emptyList())
