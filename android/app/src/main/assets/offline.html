@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>No Connection</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: #FBF6EC;
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    color: #2B2118;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 24px;
+    text-align: center;
+    gap: 16px;
+  }
+  .icon {
+    font-size: 64px;
+    margin-bottom: 8px;
+  }
+  h1 {
+    font-size: 22px;
+    font-weight: 700;
+    color: #1F5C42;
+  }
+  p {
+    font-size: 15px;
+    color: #6E5F4E;
+    line-height: 1.6;
+    max-width: 280px;
+  }
+  button {
+    margin-top: 8px;
+    background: #1F5C42;
+    color: #fff;
+    border: none;
+    border-radius: 12px;
+    padding: 14px 32px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:active { opacity: 0.8; }
+</style>
+</head>
+<body>
+  <div class="icon">🌐</div>
+  <h1>No Connection</h1>
+  <p>Soupresso needs internet to load. Check your Wi-Fi or mobile data and try again.</p>
+  <button onclick="window.location.href='https://soupresso-accounts.vercel.app/entry'">
+    Try Again
+  </button>
+</body>
+</html>

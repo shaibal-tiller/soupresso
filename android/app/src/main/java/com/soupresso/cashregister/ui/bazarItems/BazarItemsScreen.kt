@@ -1,0 +1,439 @@
+package com.soupresso.cashregister.ui.bazarItems
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.soupresso.cashregister.data.api.ApiClient
+import com.soupresso.cashregister.data.cache.AppCache
+import com.soupresso.cashregister.data.model.BazarCategory
+import com.soupresso.cashregister.data.model.BazarItem
+import com.soupresso.cashregister.ui.components.*
+import com.soupresso.cashregister.ui.theme.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+
+// Common item icon groups matching the web's ICON_GROUPS
+private val ICON_GROUPS = mapOf(
+    "Vegetables" to listOf("🥦", "🥬", "🥒", "🧅", "🧄", "🌽", "🍅", "🥕", "🌶️", "🫑", "🫛", "🍠"),
+    "Proteins" to listOf("🍗", "🥩", "🐟", "🥚", "🫘", "🐔", "🦐", "🐮"),
+    "Spices & Oil" to listOf("🧂", "🫙", "🫒", "🧈", "🍋"),
+    "Dairy & Misc" to listOf("🥛", "🧀", "🫙", "🧈"),
+    "Grains & Staples" to listOf("🌾", "🍚", "🍞", "🫓"),
+    "Misc" to listOf("💧", "🫙", "📦", "🛒", "🧹", "🪣"),
+)
+
+// ── ViewModel ─────────────────────────────────────────────────────────────────
+
+data class BazarItemsUiState(
+    val loading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val error: String? = null,
+    val items: List<BazarItem> = emptyList(),
+    val categories: List<BazarCategory> = emptyList(),
+    val query: String = "",
+    val selectedCat: String? = null,
+    val showInactive: Boolean = false,
+    val actionOk: String? = null,
+    val actionError: String? = null,
+)
+
+class BazarItemsViewModel : ViewModel() {
+    private val _state = MutableStateFlow(BazarItemsUiState())
+    val state = _state.asStateFlow()
+
+    val filtered = _state.map { s ->
+        s.items.filter { item ->
+            (s.showInactive || item.active) &&
+            (s.selectedCat == null || item.category == s.selectedCat) &&
+            (s.query.isBlank() || item.name.contains(s.query, ignoreCase = true) || item.nameBn?.contains(s.query) == true)
+        }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    init { load() }
+
+    fun load() {
+        viewModelScope.launch {
+            val key = "bazar_items"
+            val cached = AppCache.getStale<Pair<List<BazarItem>, List<BazarCategory>>>(key)
+            if (cached != null) {
+                _state.update { it.copy(
+                    loading = false, isRefreshing = true,
+                    items = cached.first, categories = cached.second,
+                ) }
+            } else {
+                _state.update { it.copy(loading = true, error = null) }
+            }
+            try {
+                val itemsResp = ApiClient.bazar().getItems()
+                val catResp = ApiClient.bazar().getCategories()
+                val items = itemsResp.body()?.items ?: emptyList()
+                val cats = catResp.body()?.categories ?: emptyList()
+                AppCache.put(key, Pair(items, cats))
+                _state.update { it.copy(
+                    loading = false, isRefreshing = false, error = null,
+                    items = items, categories = cats,
+                ) }
+            } catch (e: Exception) {
+                if (cached == null) _state.update { it.copy(loading = false, error = e.message) }
+                else _state.update { it.copy(loading = false, isRefreshing = false) }
+            }
+        }
+    }
+
+    fun setQuery(q: String) = _state.update { it.copy(query = q) }
+    fun setSelectedCat(c: String?) = _state.update { it.copy(selectedCat = c) }
+    fun setShowInactive(v: Boolean) = _state.update { it.copy(showInactive = v) }
+    fun clearResult() = _state.update { it.copy(actionOk = null, actionError = null) }
+
+    fun saveItem(id: Int?, name: String, nameBn: String, unit: String, icon: String, category: String,
+                 isFrequent: Boolean, active: Boolean, expenseType: String?) {
+        viewModelScope.launch {
+            try {
+                val body: Map<String, Any?> = mapOf(
+                    "id" to id, "name" to name, "nameBn" to nameBn.ifBlank { null },
+                    "unit" to unit, "icon" to icon.ifBlank { null }, "category" to category,
+                    "isFrequent" to isFrequent, "active" to active,
+                    "expenseType" to expenseType?.ifBlank { null },
+                )
+                val resp = if (id == null) ApiClient.bazar().saveItem(body.filterValues { it != null }.mapValues { it.value!! })
+                           else ApiClient.bazar().updateItem(body.filterValues { it != null }.mapValues { it.value!! })
+                if (resp.isSuccessful) { _state.update { it.copy(actionOk = if (id == null) "Item created" else "Item updated") }; AppCache.invalidate("bazar_items"); load() }
+                else _state.update { it.copy(actionError = "Save failed (${resp.code()})") }
+            } catch (e: Exception) { _state.update { it.copy(actionError = e.message) } }
+        }
+    }
+
+    fun toggleFrequent(item: BazarItem) {
+        saveItem(item.id, item.name, item.nameBn ?: "", item.unit, item.icon ?: "", item.category,
+            !item.isFrequent, item.active, item.expenseType)
+    }
+
+    fun toggleActive(item: BazarItem) {
+        saveItem(item.id, item.name, item.nameBn ?: "", item.unit, item.icon ?: "", item.category,
+            item.isFrequent, !item.active, item.expenseType)
+    }
+}
+
+// ── Screen ────────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BazarItemsScreen(
+    onOpenDrawer: () -> Unit,
+    vm: BazarItemsViewModel = viewModel(),
+) {
+    val state by vm.state.collectAsState()
+    val filtered by vm.filtered.collectAsState()
+    var showAddForm by remember { mutableStateOf(false) }
+    var editingItem by remember { mutableStateOf<BazarItem?>(null) }
+
+    LaunchedEffect(state.actionOk) {
+        if (state.actionOk != null) { kotlinx.coroutines.delay(2000); vm.clearResult() }
+    }
+
+    Scaffold(
+        topBar = {
+            SoupressoTopBar(
+                title = "Bazar Catalog",
+                onMenuClick = onOpenDrawer,
+                actions = {
+                    IconButton(onClick = { vm.load() }) { Icon(Icons.Default.Refresh, contentDescription = "Refresh") }
+                }
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showAddForm = true }, containerColor = BrandGreen) {
+                Icon(Icons.Default.Add, contentDescription = "Add Item", tint = Color.White)
+            }
+        },
+        snackbarHost = {
+            if (state.actionOk != null) {
+                Snackbar(modifier = Modifier.padding(8.dp), containerColor = BrandGreen) {
+                    Text(state.actionOk!!, color = Color.White)
+                }
+            }
+            if (state.actionError != null) {
+                Snackbar(modifier = Modifier.padding(8.dp), containerColor = RedNegative) {
+                    Text(state.actionError!!, color = Color.White)
+                }
+            }
+        }
+    ) { pad ->
+        val appCovering = LocalAppLoadingCovered.current
+        if (state.loading && state.items.isEmpty() && !appCovering) {
+            SoupressoLoadingScreen("Stocking the shelves…")
+            return@Scaffold
+        }
+        if (state.error != null) {
+            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(state.error!!, color = RedNegative)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { vm.load() }) { Text("Retry") }
+                }
+            }
+            return@Scaffold
+        }
+        if (state.loading || state.isRefreshing) {
+            LinearProgressIndicator(Modifier.fillMaxWidth(), color = BrandGreen, trackColor = BrandGreen.copy(alpha = 0.12f))
+        }
+
+        Column(Modifier.fillMaxSize().padding(pad).background(MaterialTheme.colorScheme.background)) {
+            // Search bar
+            OutlinedTextField(
+                value = state.query, onValueChange = { vm.setQuery(it) },
+                label = { Text("Search…") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen),
+            )
+            // Category filter
+            val cats = state.categories.map { it.name }.distinct()
+            if (cats.isNotEmpty()) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(selected = state.selectedCat == null, onClick = { vm.setSelectedCat(null) }, label = { Text("All", style = MaterialTheme.typography.labelSmall, maxLines = 1) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BrandGreen, selectedLabelColor = Color.White))
+                    cats.forEach { cat ->
+                        FilterChip(selected = state.selectedCat == cat, onClick = { vm.setSelectedCat(if (state.selectedCat == cat) null else cat) }, label = { Text(cat, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BrandGreen, selectedLabelColor = Color.White))
+                    }
+                }
+            }
+            // Show inactive toggle
+            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Show inactive", style = MaterialTheme.typography.labelSmall, color = appColors.textSecondary)
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = state.showInactive, onCheckedChange = { vm.setShowInactive(it) }, colors = SwitchDefaults.colors(checkedThumbColor = BrandGreen, checkedTrackColor = BrandGreenLight))
+            }
+            HorizontalDivider()
+
+            if (filtered.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyState("🛒", "No items", if (state.query.isBlank()) "Add items with the + button" else "No items match your search")
+                }
+            } else {
+                LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filtered, key = { it.id }) { item ->
+                        BazarItemCard(item = item, onEdit = { editingItem = item }, onToggleFrequent = { vm.toggleFrequent(item) }, onToggleActive = { vm.toggleActive(item) })
+                    }
+                }
+            }
+        }
+
+        if (showAddForm) {
+            ItemFormSheet(
+                item = null,
+                categories = state.categories.map { it.name }.distinct(),
+                onSave = { name, nameBn, unit, icon, cat, frequent, active, expType ->
+                    vm.saveItem(null, name, nameBn, unit, icon, cat, frequent, active, expType)
+                    showAddForm = false
+                },
+                onDismiss = { showAddForm = false },
+            )
+        }
+        editingItem?.let { item ->
+            ItemFormSheet(
+                item = item,
+                categories = state.categories.map { it.name }.distinct(),
+                onSave = { name, nameBn, unit, icon, cat, frequent, active, expType ->
+                    vm.saveItem(item.id, name, nameBn, unit, icon, cat, frequent, active, expType)
+                    editingItem = null
+                },
+                onDismiss = { editingItem = null },
+            )
+        }
+    }
+}
+
+// ── Item Card ─────────────────────────────────────────────────────────────────
+
+@Composable
+private fun BazarItemCard(
+    item: BazarItem,
+    onEdit: () -> Unit,
+    onToggleFrequent: () -> Unit,
+    onToggleActive: () -> Unit,
+) {
+    SoupressoCard(onClick = onEdit) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // Icon badge
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (item.active) BrandGreen.copy(alpha = 0.1f) else appColors.borderLight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(item.icon ?: "🛒", fontSize = 24.sp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        item.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (item.active) appColors.textPrimary else appColors.textTertiary,
+                    )
+                    if (!item.active) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(appColors.borderLight)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text("inactive", style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary)
+                        }
+                    }
+                }
+                if (item.nameBn != null) {
+                    Text(item.nameBn, style = MaterialTheme.typography.labelSmall, color = appColors.textSecondary)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(BrandGreen.copy(alpha = 0.1f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(item.category, style = MaterialTheme.typography.labelSmall, color = BrandGreen)
+                    }
+                    Text("· ${item.unit}", style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary)
+                    if (item.expenseType != null) {
+                        Text("· ${item.expenseType}", style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary)
+                    }
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // Frequent star
+                IconButton(onClick = onToggleFrequent, Modifier.size(32.dp)) {
+                    Text(
+                        if (item.isFrequent) "★" else "☆",
+                        color = if (item.isFrequent) BrandGold else appColors.textTertiary,
+                        fontSize = 18.sp,
+                    )
+                }
+                // Active toggle
+                IconButton(onClick = onToggleActive, Modifier.size(32.dp)) {
+                    Icon(
+                        if (item.active) Icons.Default.ToggleOn else Icons.Default.ToggleOff,
+                        contentDescription = if (item.active) "Active" else "Inactive",
+                        tint = if (item.active) BrandGreen else appColors.textTertiary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ── Item Form Sheet ───────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ItemFormSheet(
+    item: BazarItem?,
+    categories: List<String>,
+    onSave: (String, String, String, String, String, Boolean, Boolean, String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(item?.name ?: "") }
+    var nameBn by remember { mutableStateOf(item?.nameBn ?: "") }
+    var unit by remember { mutableStateOf(item?.unit ?: "") }
+    var icon by remember { mutableStateOf(item?.icon ?: "") }
+    var category by remember { mutableStateOf(item?.category ?: categories.firstOrNull() ?: "") }
+    var isFrequent by remember { mutableStateOf(item?.isFrequent ?: false) }
+    var active by remember { mutableStateOf(item?.active ?: true) }
+    var expenseType by remember { mutableStateOf(item?.expenseType ?: "") }
+    var showIconPicker by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(16.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            Text(if (item == null) "Add Item" else "Edit Item", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+
+            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = nameBn, onValueChange = { nameBn = it }, label = { Text("Bangla Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unit (kg, pcs, ltr…)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
+            Spacer(Modifier.height(8.dp))
+
+            // Icon picker
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = icon, onValueChange = { icon = it }, label = { Text("Icon") }, modifier = Modifier.weight(1f), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = { showIconPicker = !showIconPicker }) { Text("Pick") }
+            }
+            if (showIconPicker) {
+                ICON_GROUPS.forEach { (groupName, icons) ->
+                    Text(groupName, style = MaterialTheme.typography.labelSmall, color = appColors.textSecondary, modifier = Modifier.padding(top = 6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        icons.forEach { emoji ->
+                            Text(emoji, modifier = Modifier.clickable { icon = emoji; showIconPicker = false }.padding(4.dp), style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            // Category
+            Text("Category", style = MaterialTheme.typography.labelMedium, color = appColors.textSecondary)
+            Spacer(Modifier.height(4.dp))
+            if (categories.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    categories.forEach { cat ->
+                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat, style = MaterialTheme.typography.labelSmall) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BrandGreen, selectedLabelColor = Color.White))
+                    }
+                }
+            } else {
+                OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
+            }
+            Spacer(Modifier.height(8.dp))
+
+            // Expense type
+            OutlinedTextField(value = expenseType, onValueChange = { expenseType = it }, label = { Text("Expense Type (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
+            Spacer(Modifier.height(8.dp))
+
+            // Toggles
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Frequent (★)", style = MaterialTheme.typography.bodySmall)
+                Switch(checked = isFrequent, onCheckedChange = { isFrequent = it }, colors = SwitchDefaults.colors(checkedThumbColor = BrandGold, checkedTrackColor = BrandGold.copy(alpha = 0.4f)))
+            }
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Active", style = MaterialTheme.typography.bodySmall)
+                Switch(checked = active, onCheckedChange = { active = it }, colors = SwitchDefaults.colors(checkedThumbColor = BrandGreen, checkedTrackColor = BrandGreenLight))
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = { onSave(name, nameBn, unit, icon, category, isFrequent, active, expenseType.ifBlank { null }) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandGreen, contentColor = androidx.compose.ui.graphics.Color.White),
+                enabled = name.isNotBlank() && unit.isNotBlank() && category.isNotBlank(),
+            ) { Text(if (item == null) "Add Item" else "Save Changes") }
+        }
+    }
+}
