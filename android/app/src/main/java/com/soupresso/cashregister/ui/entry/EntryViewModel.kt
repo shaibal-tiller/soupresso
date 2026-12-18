@@ -19,7 +19,7 @@ private const val DRAFT_PREFS = "entry_drafts"
 private const val DRAFT_TTL_MS = 72L * 60 * 60 * 1000
 private val gson = Gson()
 
-enum class WizardStep { BOX_COUNT, BAZAR, SALES, BAZAR_ADVANCE, BHANGTI, REVIEW }
+enum class WizardStep { BOX_COUNT, BAZAR, SALES, TALLY, BAZAR_ADVANCE, BHANGTI, REVIEW }
 
 data class EntryState(
     val loading: Boolean = true,
@@ -54,19 +54,28 @@ data class EntryState(
     val accountSalesInput: Map<Int, String> = emptyMap(),
     val relayPayments: List<BkashPayment> = emptyList(),
 
-    // Step 4 — Tomorrow's bazar
+    // Step 4 (optional) — Sales tally from the paper slip. Saved to the sales-tally tables with the entry,
+    // and only the items the user touched are written.
+    val tallyRows: List<TallyRow> = emptyList(),
+    val tallyLoading: Boolean = false,
+    val tallyError: String? = null,
+    val menuItems: List<MenuItem> = emptyList(),   // every menu item incl. hidden ones — the Manage items sheet
+    val menuBusy: Boolean = false,
+    val menuError: String? = null,
+
+    // Step 5 — Tomorrow's bazar
     val plannedEntryMode: String = "items",   // "items" | "simple"
     val plannedLines: List<EditableBazarLine> = emptyList(),
     val nextAdjustment: String = "",
     val nextSimpleAmount: String = "",
 
-    // Step 5 — Bhangti kept for tomorrow. Only denominations the user touched are stored here;
+    // Step 6 — Bhangti kept for tomorrow. Only denominations the user touched are stored here;
     // the rest follow the live defaults (marked for ৳20 and under, qty = today's box count).
     val nextBhangtiMode: String = "denom",    // "denom" | "total"
     val nextBhangti: String = "",
     val nextBhangtiDenominations: Map<Int, BhangtiDenomEntry> = emptyMap(),
 
-    // Step 6 — Review
+    // Step 7 — Review
     val notes: String = "",
     val closedBy: Set<String> = emptySet(),
     val cashInHandOpening: Double? = null,
@@ -102,6 +111,12 @@ data class EntryState(
         get() = if (nextBhangtiMode == "denom") nextBhangtiFromDenoms else num(nextBhangti)
 
     val digitalTotal: Double get() = accounts.sumOf { num(accountSalesInput[it.id] ?: "") }
+
+    /** Today's total sales as the Sales step shows it (box + accounts) — what the paper slip is checked against. */
+    val todaysSalesAll: Double get() = summary().totalSales + digitalTotal
+    val tallyExpected: Double get() = tallyRows.sumOf { it.soldQty() * it.price }
+    val tallyHasData: Boolean get() = tallyRows.any { it.soldQty() > 0 }
+    val tallyTouched: Boolean get() = tallyRows.any { it.touched }
 
     fun summary(): CashSummary = computeCashSummary(
         totalCounted = totalCounted,
@@ -412,8 +427,11 @@ class EntryViewModel(app: Application) : AndroidViewModel(app) {
                         step = WizardStep.BOX_COUNT,
                         isDirty = false,
                         pendingDraft = localDraft,
+                        tallyRows = emptyList(),
+                        tallyError = null,
                     )
                 }
+                loadTally(date)
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = "Failed to load: ${e.message}") }
             }
@@ -628,6 +646,10 @@ class EntryViewModel(app: Application) : AndroidViewModel(app) {
     fun save() {
         val s = _state.value
         if (s.saving) return
+        if (!s.isOffDay) s.tallyRows.firstOrNull { it.touched && it.error() != null }?.let { bad ->
+            _state.update { it.copy(saveError = "Sales tally — ${bad.name}: ${bad.error()}") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(saving = true, saveError = null) }
             try {
@@ -671,14 +693,165 @@ class EntryViewModel(app: Application) : AndroidViewModel(app) {
                     val planOk = savePlan(s.date, "actual", if (s.actualEntryMode == "items") s.actualLines else emptyList()) &&
                         savePlan(shiftDateStr(s.date, 1), "planned", if (s.plannedEntryMode == "items") s.plannedLines else emptyList())
                     if (!planOk) planWarning = "Entry saved, but the bazar item list could not be saved. Open the entry and save again."
+                    val tallyFailed = saveTally(s.date, s.tallyRows)
+                    if (tallyFailed.isNotEmpty()) {
+                        val msg = "Entry saved, but the sales tally for ${tallyFailed.joinToString(", ")} could not be saved. Open the entry and save again."
+                        planWarning = planWarning?.let { "$it $msg" } ?: msg
+                    }
                 }
                 clearDraftFromPrefs(s.date)
                 try { ApiClient.drafts().deleteDraft(s.date) } catch (_: Exception) {}
                 AppCache.clear() // everything (home, history, dashboard, cash…) depends on this entry
                 _state.update { it.copy(saving = false, savedOk = true, pendingDraft = null, saveError = planWarning) }
+                if (!off) loadTally(s.date) // pick up what is now on the server
             } catch (e: Exception) {
                 _state.update { it.copy(saving = false, saveError = "Save failed: ${e.message}") }
             }
+        }
+    }
+
+    // ── Sales tally (optional step) ─────────────────────────────────────────────
+
+    /** Loads the day's tally from the server. A failure only affects this optional step. Edits already typed survive a reload. */
+    fun loadTally(date: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(tallyLoading = true, tallyError = null) }
+            try {
+                val resp = ApiClient.salesTally().getTally(date)
+                val body = resp.body()
+                if (!resp.isSuccessful || body == null) throw IllegalStateException("HTTP ${resp.code()}")
+                _state.update { st ->
+                    if (st.date != date) return@update st // the user moved to another day meanwhile
+                    val old = st.tallyRows.associateBy { it.id }
+                    st.copy(
+                        tallyLoading = false,
+                        tallyRows = body.items.map { item ->
+                            val fresh = tallyRowFrom(item)
+                            old[item.id]?.takeIf { it.touched }
+                                ?.let { fresh.copy(made = it.made, returned = it.returned, sold = it.sold, totalBowls = it.totalBowls, doubles = it.doubles, touched = true) }
+                                ?: fresh
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(tallyLoading = false, tallyError = "Couldn't load the sales tally (${e.message ?: "network"}).") }
+            }
+        }
+    }
+
+    fun retryTally() = loadTally(_state.value.date)
+
+    fun setTally(id: Int, made: String? = null, returned: String? = null, sold: String? = null, totalBowls: String? = null, doubles: String? = null) = dirty {
+        copy(tallyRows = tallyRows.map { r ->
+            if (r.id != id) r else r.copy(
+                made = made ?: r.made, returned = returned ?: r.returned, sold = sold ?: r.sold,
+                totalBowls = totalBowls ?: r.totalBowls, doubles = doubles ?: r.doubles, touched = true,
+            )
+        })
+    }
+
+    /** Writes every touched item through the sales-tally API (only what changed). Returns the names that failed. */
+    private suspend fun saveTally(date: String, rows: List<TallyRow>): List<String> {
+        val api = ApiClient.salesTally()
+        val failed = mutableListOf<String>()
+        for (r in rows.filter { it.touched }) {
+            try {
+                val ok = when (r.mode) {
+                    "production" -> {
+                        val target = r.made.toIntOrNull() ?: 0
+                        val mine = r.serverEntries.filter { !it.carriedOver }
+                        var good = true
+                        if (mine.sumOf { it.quantity } != target) {
+                            // add the new batch first, so a failure never leaves the day with nothing
+                            if (target > 0) good = api.addEntry(mapOf("date" to date, "itemId" to r.id, "quantity" to target)).isSuccessful
+                            if (good) for (e in mine) good = api.deleteEntry(e.id).isSuccessful && good
+                        }
+                        val returned = r.returned.toIntOrNull() ?: 0
+                        if (good && (returned != r.serverLeftover || mine.sumOf { it.quantity } != target)) {
+                            good = api.saveLeftover(mapOf("date" to date, "itemId" to r.id, "leftoverQty" to returned, "carriedForward" to r.carriedForward)).isSuccessful
+                        }
+                        good
+                    }
+                    "bowl_double" -> {
+                        val total = r.totalBowls.toIntOrNull() ?: 0
+                        val doubles = r.doubles.toIntOrNull() ?: 0
+                        api.saveBowlCount(mapOf("date" to date, "itemId" to r.id, "singleCount" to (total - doubles).coerceAtLeast(0), "doubleCount" to doubles)).isSuccessful
+                    }
+                    else -> api.saveBowlCount(mapOf("date" to date, "itemId" to r.id, "singleCount" to (r.sold.toIntOrNull() ?: 0), "doubleCount" to 0)).isSuccessful
+                }
+                if (!ok) failed += r.name
+            } catch (_: Exception) { failed += r.name }
+        }
+        return failed
+    }
+
+    // ── Manage sales items (on / off / order / add / remove) ────────────────────
+
+    fun loadMenu() {
+        viewModelScope.launch {
+            _state.update { it.copy(menuBusy = true, menuError = null) }
+            try {
+                val resp = ApiClient.products().getProducts()
+                val items = resp.body()?.items
+                if (!resp.isSuccessful || items == null) throw IllegalStateException("HTTP ${resp.code()}")
+                _state.update { it.copy(menuBusy = false, menuItems = items.sortedWith(compareBy({ m -> m.sortOrder }, { m -> m.name }))) }
+            } catch (e: Exception) {
+                _state.update { it.copy(menuBusy = false, menuError = "Couldn't load the items (${e.message ?: "network"}).") }
+            }
+        }
+    }
+
+    private fun menuBody(m: MenuItem, name: String = m.name, price: Double = m.price, mode: String = m.trackingMode, active: Boolean = m.active, sort: Int = m.sortOrder) =
+        mapOf<String, Any?>("id" to m.id, "name" to name, "price" to price, "trackingMode" to mode, "active" to active, "sortOrder" to sort)
+
+    /** Runs one menu change, then refreshes the item list and the step's cards. */
+    private fun menuAction(block: suspend () -> retrofit2.Response<*>) {
+        viewModelScope.launch {
+            _state.update { it.copy(menuBusy = true, menuError = null) }
+            try {
+                val resp = block()
+                if (!resp.isSuccessful) {
+                    _state.update { it.copy(menuBusy = false, menuError = errorText(resp).removePrefix("Save failed ")) }
+                    return@launch
+                }
+                loadMenu()
+                loadTally(_state.value.date)
+            } catch (e: Exception) {
+                _state.update { it.copy(menuBusy = false, menuError = e.message ?: "Failed") }
+            }
+        }
+    }
+
+    fun setMenuActive(m: MenuItem, active: Boolean) = menuAction { ApiClient.products().saveProduct(menuBody(m, active = active)) }
+
+    fun editMenuItem(m: MenuItem, name: String, price: Double, mode: String) =
+        menuAction { ApiClient.products().saveProduct(menuBody(m, name = name.trim(), price = price, mode = mode)) }
+
+    fun addMenuItem(name: String, price: Double, mode: String) {
+        val next = (_state.value.menuItems.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        menuAction {
+            ApiClient.products().saveProduct(mapOf("name" to name.trim(), "price" to price, "trackingMode" to mode, "active" to true, "sortOrder" to next))
+        }
+    }
+
+    fun deleteMenuItem(m: MenuItem) = menuAction { ApiClient.products().deleteProduct(m.id) }
+
+    /** Swaps an item with its neighbour. The whole list is renumbered 0..n so equal/gappy sort orders can't trap it. */
+    fun moveMenuItem(m: MenuItem, up: Boolean) {
+        val list = _state.value.menuItems.toMutableList()
+        val i = list.indexOfFirst { it.id == m.id }
+        val j = if (up) i - 1 else i + 1
+        if (i < 0 || j !in list.indices) return
+        list[i] = list[j].also { list[j] = list[i] }
+        menuAction {
+            var last: retrofit2.Response<*>? = null
+            list.forEachIndexed { idx, item ->
+                if (item.sortOrder != idx) {
+                    last = ApiClient.products().saveProduct(menuBody(item, sort = idx))
+                    if (!last!!.isSuccessful) return@menuAction last!!
+                }
+            }
+            last ?: ApiClient.products().getProducts()
         }
     }
 
@@ -691,4 +864,50 @@ class EntryViewModel(app: Application) : AndroidViewModel(app) {
         }
         ApiClient.bazar().savePlan(SaveBazarPlanRequest(date = date, kind = kind, items = items)).isSuccessful
     } catch (_: Exception) { false }
+}
+
+
+/** One item card of the optional Sales tally step. Strings are what the user typed; blank = nothing entered. */
+data class TallyRow(
+    val id: Int,
+    val name: String,
+    val price: Double,
+    val mode: String,                 // production | bowl_single | bowl_double
+    val carried: Int = 0,             // production: pieces carried over from yesterday's leftovers (read-only)
+    val made: String = "",            // production: pieces made today (excluding carried)
+    val returned: String = "",        // production: pieces not sold
+    val sold: String = "",            // bowl_single: portions sold
+    val totalBowls: String = "",      // bowl_double: bowls sold
+    val doubles: String = "",         // bowl_double: of which holding two portions
+    val touched: Boolean = false,
+    // as last read from the server — what a save is compared against
+    val serverEntries: List<TallyEntry> = emptyList(),
+    val serverLeftover: Int = 0,
+    val carriedForward: Boolean = false,
+) {
+    private fun n(s: String) = s.toIntOrNull() ?: 0
+    fun soldQty(): Int = tallySold(mode, carried, n(made), n(returned), n(sold), n(totalBowls), n(doubles))
+
+    fun error(): String? = when (mode) {
+        "production" -> if (n(returned) > carried + n(made)) "Returned can't be more than what was made" else null
+        "bowl_double" -> if (n(doubles) > n(totalBowls)) "Doubles can't be more than total bowls" else null
+        else -> null
+    }
+}
+
+private fun tallyRowFrom(item: TallyItem): TallyRow {
+    fun blankZero(n: Int) = if (n > 0) n.toString() else ""
+    val base = TallyRow(
+        id = item.id, name = item.name, price = item.price, mode = item.trackingMode,
+        serverEntries = item.entries, serverLeftover = item.leftoverQty, carriedForward = item.carriedForward,
+    )
+    return when (item.trackingMode) {
+        "production" -> base.copy(
+            carried = item.entries.filter { it.carriedOver }.sumOf { it.quantity },
+            made = blankZero(item.entries.filter { !it.carriedOver }.sumOf { it.quantity }),
+            returned = blankZero(item.leftoverQty),
+        )
+        "bowl_double" -> base.copy(totalBowls = blankZero(item.singleCount + item.doubleCount), doubles = blankZero(item.doubleCount))
+        else -> base.copy(sold = blankZero(item.singleCount))
+    }
 }

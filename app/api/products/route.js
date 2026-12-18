@@ -68,3 +68,28 @@ export async function POST(request) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
+
+// DELETE /api/products?id=N -> remove an item that was never used. The history tables cascade from menu_items, so an
+// item with any recorded sales data is refused (409): hide it instead (active = false) and the history stays intact.
+export async function DELETE(request) {
+  const id = Number(new URL(request.url).searchParams.get('id'));
+  if (!Number.isInteger(id) || id <= 0) return NextResponse.json({ error: 'id is required' }, { status: 400 });
+  try {
+    const { rows } = await query(
+      `SELECT EXISTS (SELECT 1 FROM menu_items WHERE id = $1) AS found,
+              (EXISTS (SELECT 1 FROM production_entries WHERE item_id = $1)
+            OR EXISTS (SELECT 1 FROM production_leftovers WHERE item_id = $1)
+            OR EXISTS (SELECT 1 FROM bowl_counts WHERE item_id = $1)
+            OR EXISTS (SELECT 1 FROM daily_product_sales WHERE item_id = $1)) AS used`,
+      [id]
+    );
+    if (!rows[0].found) return NextResponse.json({ error: 'item not found' }, { status: 404 });
+    if (rows[0].used) {
+      return NextResponse.json({ error: 'This item has recorded sales data, so it cannot be deleted — hide it instead.' }, { status: 409 });
+    }
+    await query(`DELETE FROM menu_items WHERE id = $1`, [id]);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}

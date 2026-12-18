@@ -301,6 +301,7 @@ fun EntryScreen(
                             WizardStep.BOX_COUNT -> BoxCountStep(state, vm)
                             WizardStep.BAZAR -> BazarStep(state, vm)
                             WizardStep.SALES -> SalesStep(state, vm)
+                            WizardStep.TALLY -> TallyStep(state, vm, readOnly)
                             WizardStep.BAZAR_ADVANCE -> BazarAdvanceStep(state, vm)
                             WizardStep.BHANGTI -> BhangtiStep(state, vm)
                             WizardStep.REVIEW -> ReviewStep(state, vm, readOnly)
@@ -388,6 +389,7 @@ private fun DateStepHeader(
                     WizardStep.BOX_COUNT -> "Box"
                     WizardStep.BAZAR -> "Bazar"
                     WizardStep.SALES -> "Sales"
+                    WizardStep.TALLY -> "Tally"
                     WizardStep.BAZAR_ADVANCE -> "Advance"
                     WizardStep.BHANGTI -> "Bhangti"
                     WizardStep.REVIEW -> "Review"

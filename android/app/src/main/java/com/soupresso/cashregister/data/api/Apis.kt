@@ -170,6 +170,10 @@ interface ProductsApi {
 
     @POST("api/products")
     suspend fun saveProduct(@Body body: Map<String, Any?>): Response<Map<String, Any>>
+
+    /** Only succeeds for an item that was never used; otherwise 409 (hide it instead). */
+    @DELETE("api/products")
+    suspend fun deleteProduct(@Query("id") id: Int): Response<Map<String, Any>>
 }
 
 interface DraftsApi {

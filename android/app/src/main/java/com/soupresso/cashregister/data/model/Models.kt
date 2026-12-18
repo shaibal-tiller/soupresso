@@ -416,11 +416,12 @@ data class InvestmentReturn(
 
 // ── Sales Tally ───────────────────────────────────────────────────────────────
 
+// The sales-tally API sends camelCase (trackingMode, singleCount …); the snake_case names stay as alternates.
 data class TallyEntry(
     val id: Int,
     val quantity: Int,
-    @SerializedName("created_at") val createdAt: String,
-    @SerializedName("carried_over") val carriedOver: Boolean = false,
+    @SerializedName(value = "createdAt", alternate = ["created_at"]) val createdAt: String = "",
+    @SerializedName(value = "carriedOver", alternate = ["carried_over"]) val carriedOver: Boolean = false,
 )
 
 data class TallyItem(
@@ -428,23 +429,23 @@ data class TallyItem(
     val name: String,
     val price: Double,
     val active: Boolean = true,
-    @SerializedName("tracking_mode") val trackingMode: String = "production",
-    @SerializedName("sort_order") val sortOrder: Int = 0,
-    @SerializedName("single_count") val singleCount: Int = 0,
-    @SerializedName("double_count") val doubleCount: Int = 0,
-    @SerializedName("leftover_qty") val leftoverQty: Int = 0,
-    @SerializedName("carried_forward") val carriedForward: Boolean = false,
+    @SerializedName(value = "trackingMode", alternate = ["tracking_mode"]) val trackingMode: String = "production",
+    @SerializedName(value = "sortOrder", alternate = ["sort_order"]) val sortOrder: Int = 0,
+    @SerializedName(value = "singleCount", alternate = ["single_count"]) val singleCount: Int = 0,
+    @SerializedName(value = "doubleCount", alternate = ["double_count"]) val doubleCount: Int = 0,
+    @SerializedName(value = "leftoverQty", alternate = ["leftover_qty"]) val leftoverQty: Int = 0,
+    @SerializedName(value = "carriedForward", alternate = ["carried_forward"]) val carriedForward: Boolean = false,
     val entries: List<TallyEntry> = emptyList(),
-    @SerializedName("quantity_sold") val quantitySold: Int = 0,
+    @SerializedName(value = "quantitySold", alternate = ["quantity_sold"]) val quantitySold: Int = 0,
     val value: Double = 0.0,
 )
 
 data class SalesTallyResponse(
     val items: List<TallyItem> = emptyList(),
     val date: String? = null,
-    @SerializedName("computed_total") val computedTotal: Double = 0.0,
-    @SerializedName("has_cash_entry") val hasCashEntry: Boolean = false,
-    @SerializedName("actual_sales") val actualSales: Double? = null,
+    @SerializedName(value = "computedTotal", alternate = ["computed_total"]) val computedTotal: Double = 0.0,
+    @SerializedName(value = "hasCashEntry", alternate = ["has_cash_entry"]) val hasCashEntry: Boolean = false,
+    @SerializedName(value = "actualSales", alternate = ["actual_sales"]) val actualSales: Double? = null,
     val variance: Double? = null,
     val status: String? = null,
 )

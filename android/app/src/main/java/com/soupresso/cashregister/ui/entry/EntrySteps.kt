@@ -41,7 +41,7 @@ private val UNIT_CHOICES = listOf("kg", "500g", "250g", "100g", "gm", "litre", "
 // ── Small shared pieces ───────────────────────────────────────────────────────
 
 @Composable
-private fun SegToggle(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+internal fun SegToggle(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(appColors.bgCard).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -62,7 +62,7 @@ private fun SegToggle(options: List<Pair<String, String>>, selected: String, onS
 }
 
 @Composable
-private fun Hint(text: String, modifier: Modifier = Modifier) =
+internal fun Hint(text: String, modifier: Modifier = Modifier) =
     Text(text, style = MaterialTheme.typography.labelSmall, color = appColors.textTertiary, modifier = modifier)
 
 @Composable
@@ -129,7 +129,7 @@ private fun DenomCell(
 }
 
 @Composable
-private fun StepNavRow(onBack: (() -> Unit)? = null, onNext: (() -> Unit)? = null) {
+internal fun StepNavRow(onBack: (() -> Unit)? = null, onNext: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (onBack != null) OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text("Back") }
         if (onNext != null) Button(
@@ -629,7 +629,7 @@ internal fun SalesStep(state: EntryState, vm: EntryViewModel) {
         if (sm.salesAdjustment < 0) Hint("Subtracted because the chef's returned unspent advance is in the count but isn't new sales.", Modifier.padding(top = 4.dp))
     }
 
-    StepNavRow(onBack = { vm.setStep(WizardStep.BAZAR) }, onNext = { vm.setStep(WizardStep.BAZAR_ADVANCE) })
+    StepNavRow(onBack = { vm.setStep(WizardStep.BAZAR) }, onNext = { vm.setStep(WizardStep.TALLY) })
 }
 
 // ── Step 4: Tomorrow's bazar advance ──────────────────────────────────────────
@@ -661,7 +661,7 @@ internal fun BazarAdvanceStep(state: EntryState, vm: EntryViewModel) {
             NumberTextField(state.nextSimpleAmount, vm::setNextSimpleAmount, "Bazar advance to give chef now (৳)")
         }
     }
-    StepNavRow(onBack = { vm.setStep(WizardStep.SALES) }, onNext = { vm.setStep(WizardStep.BHANGTI) })
+    StepNavRow(onBack = { vm.setStep(WizardStep.TALLY) }, onNext = { vm.setStep(WizardStep.BHANGTI) })
 }
 
 // ── Step 5: Bhangti kept for tomorrow ─────────────────────────────────────────
