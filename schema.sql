@@ -893,3 +893,10 @@ CREATE INDEX IF NOT EXISTS idx_bkash_notifications_cashout ON bkash_notification
 -- Reduces Cash in Hand for that day: day_delta = cash_taken_home - bhangti_from_home.
 ALTER TABLE daily_entries ADD COLUMN IF NOT EXISTS bhangti_from_home NUMERIC(12,2) NOT NULL DEFAULT 0;
 -- END bhangti-from-home
+
+-- BEGIN bazar-aliases
+-- 2026-12-18: hidden alternate names for a catalog item (moida / maida for "AP Flour (Moyda)", dhonia / dhuni for
+-- "Parsley"), searched but never shown, so the bazar search doesn't need the exact spelling.
+-- Safe to run twice; the app keeps working (without alias search) until this has been applied.
+ALTER TABLE bazar_items ADD COLUMN IF NOT EXISTS aliases TEXT[] NOT NULL DEFAULT '{}';
+-- END bazar-aliases

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import AppShell from '../AppShell';
 import { useLang } from '../LangProvider';
 import { cachedFetchJson, invalidateCache } from '@/lib/clientCache';
+import { matchScore } from '@/lib/catalog-search';
 
 const ITEMS_URL = '/api/bazar-items?all=1';
 const CATEGORIES_URL = '/api/bazar-categories';
@@ -24,7 +25,7 @@ const ICON_GROUPS = [
 ];
 
 function fieldKey(id, field) { return `${id}:${field}`; }
-function emptyDraft() { return { category: '', name: '', name_bn: '', unit: '', icon: '🛒', isFrequent: false }; }
+function emptyDraft() { return { category: '', name: '', name_bn: '', aliases: '', unit: '', icon: '🛒', isFrequent: false }; }
 
 export default function BazarItemsPage() {
   const { t } = useLang();
@@ -47,6 +48,7 @@ export default function BazarItemsPage() {
   const [showManageCategories, setShowManageCategories] = useState(false);
   const [manageNewCategory, setManageNewCategory] = useState('');
   const [categoryError, setCategoryError] = useState(null);
+  const [itemError, setItemError] = useState(null);
 
   // Tracks the last value we actually saved for each item/field, so onBlur
   // only fires a PATCH when something real changed.
@@ -60,12 +62,14 @@ export default function BazarItemsPage() {
         cachedFetchJson(CATEGORIES_URL),
         cachedFetchJson(RECURRING_URL),
       ]);
-      const rows = itemsData.items || [];
+      // aliases arrive as an array; the edit box works on one comma-separated string
+      const rows = (itemsData.items || []).map((it) => ({ ...it, aliases_text: (it.aliases || []).join(', ') }));
       setItems(rows);
       const snap = {};
       for (const it of rows) {
         snap[fieldKey(it.id, 'name')] = it.name || '';
         snap[fieldKey(it.id, 'name_bn')] = it.name_bn || '';
+        snap[fieldKey(it.id, 'aliases_text')] = it.aliases_text;
         snap[fieldKey(it.id, 'unit')] = it.unit || '';
       }
       savedRef.current = snap;
@@ -94,13 +98,20 @@ export default function BazarItemsPage() {
     if (savedRef.current[key] === value) return; // unchanged, skip the write
     setSavingIds((s) => ({ ...s, [id]: true }));
     try {
-      await fetch('/api/bazar-items', {
+      setItemError(null);
+      const res = await fetch('/api/bazar-items', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, [apiField]: value }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Could not save');
+      }
       savedRef.current[key] = value;
       invalidateAll();
+    } catch (err) {
+      setItemError(err.message);
     } finally {
       setSavingIds((s) => { const n = { ...s }; delete n[id]; return n; });
     }
@@ -257,6 +268,7 @@ export default function BazarItemsPage() {
           category: addDraft.category,
           name: addDraft.name.trim(),
           nameBn: addDraft.name_bn.trim() || null,
+          ...(addDraft.aliases.trim() ? { aliases: addDraft.aliases } : {}),
           unit: addDraft.unit.trim(),
           icon: addDraft.icon,
           isFrequent: addDraft.isFrequent,
@@ -320,8 +332,9 @@ export default function BazarItemsPage() {
   }
 
   const q = search.trim().toLowerCase();
+  // name, Bangla name or hidden alternate name; the catalog order is kept (not re-ranked) on this page
   const filtered = q
-    ? items.filter((it) => (it.name || '').toLowerCase().includes(q) || (it.name_bn || '').includes(q))
+    ? items.filter((it) => matchScore(it, q) > 0)
     : activeCategory
     ? items.filter((it) => (it.category || 'Other') === activeCategory)
     : [];
@@ -370,6 +383,15 @@ export default function BazarItemsPage() {
             onChange={(e) => updateLocal(it.id, 'name_bn', e.target.value)}
             onBlur={(e) => saveField(it.id, 'name_bn', 'name_bn', e.target.value.trim())}
             placeholder={t('Name (bn)')}
+            style={{ marginBottom: 4 }}
+          />
+          <input
+            type="text"
+            value={it.aliases_text || ''}
+            onChange={(e) => updateLocal(it.id, 'aliases_text', e.target.value)}
+            onBlur={(e) => saveField(it.id, 'aliases', 'aliases_text', e.target.value.trim())}
+            placeholder={t('Also known as (hidden, comma-separated)')}
+            style={{ fontSize: 12 }}
           />
         </div>
 
@@ -471,6 +493,8 @@ export default function BazarItemsPage() {
             placeholder={t('Search items...')}
           />
         </div>
+
+        {itemError && <p style={{ color: 'var(--danger, #d14343)', fontSize: 13, margin: '0 0 12px' }}>{itemError}</p>}
 
         {loading ? (
           <p style={{ color: 'var(--text2)' }}>{t('Loading…')}</p>
@@ -593,6 +617,11 @@ export default function BazarItemsPage() {
                 <div className="field">
                   <label>{t('Name (bn)')}</label>
                   <input type="text" value={addDraft.name_bn} onChange={(e) => setAddDraft((d) => ({ ...d, name_bn: e.target.value }))} />
+                </div>
+                <div className="field">
+                  <label>{t('Also known as (hidden, comma-separated)')}</label>
+                  <input type="text" value={addDraft.aliases} onChange={(e) => setAddDraft((d) => ({ ...d, aliases: e.target.value }))} placeholder={t('e.g. moida, maida, ময়দা')} />
+                  <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text3)' }}>{t('Only used when searching — never shown.')}</p>
                 </div>
                 <div className="field">
                   <label>{t('Unit')}</label>

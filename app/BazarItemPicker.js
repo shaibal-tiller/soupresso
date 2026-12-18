@@ -4,6 +4,7 @@ import { useState, useMemo } from 'react';
 import NumberInput from './NumberInput';
 import { useLang } from './LangProvider';
 import { unitLabel, normalizedUnitPrice, convertToStorageUnit, suspectedPieceCount } from '@/lib/units';
+import { searchCatalog, findExactItem } from '@/lib/catalog-search';
 
 function itemLabel(lang, name, nameBn) {
   return lang === 'bn' && nameBn ? nameBn : name;
@@ -72,13 +73,8 @@ export default function BazarItemPicker({ catalog, lines, onLinesChange, adjustm
   const categories = useMemo(() => Array.from(new Set(catalog.map((c) => c.category))), [catalog]);
   const frequentItems = useMemo(() => catalog.filter((c) => isFrequent(c)), [catalog, frequentOverride]);
 
-  const searchResults = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return [];
-    return catalog
-      .filter((c) => c.name.toLowerCase().includes(term) || (c.name_bn && c.name_bn.includes(search.trim())))
-      .slice(0, 8);
-  }, [catalog, search]);
+  // Matches the name, the Bangla name and the hidden alternate names, forgiving small typos; best match first.
+  const searchResults = useMemo(() => searchCatalog(catalog, search).slice(0, 8), [catalog, search]);
 
   const itemsInActiveCategory = useMemo(
     () => (activeCategory ? catalog.filter((c) => c.category === activeCategory) : []),
@@ -143,9 +139,7 @@ export default function BazarItemPicker({ catalog, lines, onLinesChange, adjustm
   function handleAddClick() {
     const term = search.trim();
     if (!term) return;
-    const exact = catalog.find(
-      (c) => c.name.toLowerCase() === term.toLowerCase() || (c.name_bn && c.name_bn === term)
-    );
+    const exact = findExactItem(catalog, term);
     if (exact) {
       if (!addedItemIds.has(exact.id)) addItem(exact);
     } else {

@@ -1,8 +1,13 @@
 import { NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { expenseTypeFor, isExpenseType } from '@/lib/expense-types';
+import { cleanAliases } from '@/lib/catalog-search';
 
 export const dynamic = 'force-dynamic';
+
+// The aliases column arrives with scripts/2026-12-18-bazar-aliases.mjs; until then everything else keeps working.
+const NEEDS_ALIAS_COLUMN = 'Alternate names need a one-time database update (scripts/2026-12-18-bazar-aliases.mjs) — not applied yet.';
+function missingAliasColumn(err) { return err.code === '42703' && /aliases/.test(err.message || ''); }
 
 // GET /api/bazar-items -> the tappable item catalog for the bazar planner,
 // active items only, each with:
@@ -64,7 +69,7 @@ export async function GET(request) {
   }
 }
 
-// POST /api/bazar-items { category, name, nameBn?, unit, icon?, isFrequent? }
+// POST /api/bazar-items { category, name, nameBn?, unit, icon?, isFrequent?, aliases? }
 // Creates a new catalog item, sorted to the end of its category.
 export async function POST(request) {
   try {
@@ -82,19 +87,21 @@ export async function POST(request) {
     );
     // New items start with the expense type their category implies (editable afterwards).
     const defaultType = isExpenseType(body.expenseType) ? body.expenseType : (expenseTypeFor(category, name)?.[0] || null);
+    const aliases = body.aliases !== undefined ? cleanAliases(body.aliases) : null;
     const { rows } = await query(
-      `INSERT INTO bazar_items (name, name_bn, category, unit, icon, is_frequent, sort_order, expense_type)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *, NULL::numeric AS recent_price, NULL AS recent_unit`,
-      [name, body.nameBn ? String(body.nameBn).trim() : null, category, unit, body.icon || null, !!body.isFrequent, sortRes.rows[0].next, defaultType]
+      `INSERT INTO bazar_items (name, name_bn, category, unit, icon, is_frequent, sort_order, expense_type${aliases ? ', aliases' : ''})
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8${aliases ? ', $9' : ''}) RETURNING *, NULL::numeric AS recent_price, NULL AS recent_unit`,
+      [name, body.nameBn ? String(body.nameBn).trim() : null, category, unit, body.icon || null, !!body.isFrequent, sortRes.rows[0].next, defaultType, ...(aliases ? [aliases] : [])]
     );
     return NextResponse.json({ item: rows[0] });
   } catch (err) {
+    if (missingAliasColumn(err)) return NextResponse.json({ error: NEEDS_ALIAS_COLUMN }, { status: 409 });
     if (err.code === '23505') return NextResponse.json({ error: 'An item with that name already exists' }, { status: 409 });
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
 
-// PATCH /api/bazar-items { id, isFrequent?, name?, nameBn?, unit?, icon?, category?, active?, expenseType? }
+// PATCH /api/bazar-items { id, isFrequent?, name?, nameBn?, unit?, icon?, category?, active?, expenseType?, aliases? }
 // Any provided field is updated; omitted fields are left as-is.
 export async function PATCH(request) {
   try {
@@ -125,6 +132,7 @@ export async function PATCH(request) {
       set('category', category);
     }
     if (body.icon !== undefined) set('icon', String(body.icon).trim() || null);
+    if (body.aliases !== undefined) set('aliases', cleanAliases(body.aliases));
     if (body.expenseType !== undefined) {
       if (body.expenseType !== null && !isExpenseType(body.expenseType)) {
         return NextResponse.json({ error: 'expenseType must be cost_of_goods, operational or overhead' }, { status: 400 });
@@ -141,6 +149,7 @@ export async function PATCH(request) {
     if (!rows.length) return NextResponse.json({ error: 'Item not found' }, { status: 404 });
     return NextResponse.json({ item: rows[0] });
   } catch (err) {
+    if (missingAliasColumn(err)) return NextResponse.json({ error: NEEDS_ALIAS_COLUMN }, { status: 409 });
     if (err.code === '23505') return NextResponse.json({ error: 'An item with that name already exists' }, { status: 409 });
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
