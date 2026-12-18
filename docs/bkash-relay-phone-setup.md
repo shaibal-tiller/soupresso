@@ -42,6 +42,10 @@ which is what lets Cash in Hand compare the books with bKash's real balance and 
 1. **Deploy first**: the server must have the SMS guard (it never stores OTP / PIN messages, and drops any SMS that is not
    bKash's) and the `2026-12-18-bkash-message-details` migration applied. Until then keep SMS **off**.
 2. Message487 → Sources → **Incoming SMS** → on (grant the SMS permission).
+   The server keeps an SMS only when its sender is exactly `bKash` or `16247`. If the first real bKash SMS does not
+   appear, it was dropped because the sender label differs — the Vercel log says "sms not from bKash"; tell Claude the
+   label shown in your SMS app rather than loosening the check. An SMS sender is only a label and can be forged, so
+   the SMS balance is a cross-check against the books, never something that changes sales.
 3. Send a small payment / do a small cash-out, then look at the Journal (HTTP 200) and the *What bKash says* card on the
    Cash in Hand bKash tab.
 
