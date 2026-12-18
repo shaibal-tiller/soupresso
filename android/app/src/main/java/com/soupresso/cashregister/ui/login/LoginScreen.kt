@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import android.util.Log
 import com.soupresso.cashregister.R
 import com.soupresso.cashregister.data.api.ApiClient
 import com.soupresso.cashregister.data.model.LoginRequest
@@ -57,22 +56,17 @@ class LoginViewModel : ViewModel() {
         viewModelScope.launch {
             _loading.value = true
             _error.value = null
-            Log.d("SoupressoLogin", "Attempting login for $email")
             try {
                 val resp = withContext(Dispatchers.IO) {
                     ApiClient.auth().login(LoginRequest(email, password))
                 }
-                Log.d("SoupressoLogin", "Response code: ${resp.code()}, body: ${resp.body()}, errorBody: ${resp.errorBody()?.string()}")
                 if (resp.isSuccessful && resp.body()?.error == null) {
-                    Log.d("SoupressoLogin", "Login SUCCESS")
                     onSuccess()
                 } else {
                     val errMsg = resp.body()?.error ?: "Login failed (${resp.code()})"
-                    Log.e("SoupressoLogin", "Login FAILED: $errMsg")
                     _error.value = errMsg
                 }
             } catch (e: Exception) {
-                Log.e("SoupressoLogin", "Login EXCEPTION: ${e.javaClass.simpleName}: ${e.message}")
                 _error.value = "Network error: ${e.message}"
             } finally {
                 _loading.value = false
