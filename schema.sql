@@ -869,6 +869,25 @@ ALTER TABLE bkash_transactions ALTER COLUMN notification_id DROP NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bkash_transactions_trx_id ON bkash_transactions (trx_id) WHERE trx_id IS NOT NULL;
 -- END bkash-history
 
+-- BEGIN bkash-message-details
+-- 2026-12-18: what could be read out of each relayed bKash message (notification or SMS), kept on the raw row so it never
+-- touches bkash_transactions (whose rows all count as sales). Every column is nullable; nothing here is ever a sale.
+--   kind       PAYMENT_RECEIVED | CASH_OUT | UNKNOWN (a message that only carried a TrxID / fee / balance)
+--   amount     the amount in the message when its sentence is a recognised one (a cash-out debit INCLUDES the fee)
+--   fee        labelled "Fee"/"Charge" in the message, when present
+--   balance    labelled "Balance" in the message = the bKash wallet balance right after that event
+--   trx_id     bKash TrxID when present (SMS has it, app notifications do not)
+--   occurred_at  when the event happened on the phone
+ALTER TABLE bkash_notifications ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE bkash_notifications ADD COLUMN IF NOT EXISTS amount NUMERIC(12,2);
+ALTER TABLE bkash_notifications ADD COLUMN IF NOT EXISTS fee NUMERIC(12,2);
+ALTER TABLE bkash_notifications ADD COLUMN IF NOT EXISTS balance NUMERIC(12,2);
+ALTER TABLE bkash_notifications ADD COLUMN IF NOT EXISTS trx_id TEXT;
+ALTER TABLE bkash_notifications ADD COLUMN IF NOT EXISTS occurred_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_bkash_notifications_balance ON bkash_notifications (occurred_at DESC) WHERE balance IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bkash_notifications_cashout ON bkash_notifications (occurred_at DESC) WHERE kind = 'CASH_OUT';
+-- END bkash-message-details
+
 -- BEGIN bhangti-from-home
 -- 2026-10-26: cash brought from Cash in Hand (home) and added to the shop box as starting change.
 -- Reduces Cash in Hand for that day: day_delta = cash_taken_home - bhangti_from_home.

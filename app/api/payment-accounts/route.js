@@ -3,7 +3,8 @@ import { getPool } from '@/lib/db';
 import { coerceLocaleNumber } from '@/lib/numerals';
 import { todayStrTZ } from '@/lib/dates';
 import { ACCOUNT_KINDS, ACCOUNTS_START_DATE, summarizeAccount, activityFlags } from '@/lib/accounts';
-import { loadAll } from '@/lib/accounts-db';
+import { loadAll, loadBkashApp } from '@/lib/accounts-db';
+import { matchCashOuts } from '@/lib/bkash-message';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,9 +25,15 @@ export async function GET(request) {
     const list = accounts.map((a) => {
       const s = summarizeAccount(a, data, day);
       const relayDay = a.kind === 'bkash' ? data.relay.filter((r) => r.date === day) : [];
+      const relaySplit = a.kind === 'bkash' ? (() => {
+        const bkash = data.relay.filter((r) => r.sender_operator === 'bKash').reduce((n, r) => n + r.amount, 0);
+        const npsb = data.relay.filter((r) => r.sender_operator && r.sender_operator !== 'bKash').reduce((n, r) => n + r.amount, 0);
+        return { bkash: Math.round(bkash * 100) / 100, npsb: Math.round(npsb * 100) / 100 };
+      })() : undefined;
       return {
         ...a, balance: s.closing, opening: s.opening, todaySales: s.sales, todayTransfersNet: s.transfersNet, todayAdjustments: s.adjustments,
         relayFrom: a.relay_from, relayDayCount: relayDay.length, relayDayTotal: Math.round(relayDay.reduce((n, r) => n + r.amount, 0) * 100) / 100,
+        ...(relaySplit ? { relaySplit } : {}),
       };
     });
 
@@ -62,7 +69,19 @@ export async function GET(request) {
       ...data.adjustments.map((a) => ({ type: 'adjustment', id: a.id, date: a.adj_date, sortKey: `${a.adj_date}|2|${String(a.id).padStart(8, '0')}`, accountId: a.account_id, account: name(a.account_id), amount: a.amount, note: a.note })),
     ].sort((x, y) => y.sortKey.localeCompare(x.sortKey)).slice(0, 300);
 
-    return NextResponse.json({ date: day, enabledFrom: ACCOUNTS_START_DATE, accounts: list, cashTransfersNetToday, movements });
+    // What the bKash app itself reported (SMS/notification): the real wallet balance, and cash-outs not yet entered as transfers.
+    let bkashApp = null;
+    if (relayAccount) {
+      const raw = await loadBkashApp(client);
+      const snap = raw.balance;
+      const books = snap ? summarizeAccount(relayAccount, data, snap.date).closing : null;
+      bkashApp = {
+        balance: snap ? { amount: snap.balance, date: snap.date, time: snap.time, trxId: snap.trx_id, booksThatDay: books, difference: Math.round((snap.balance - books) * 100) / 100 } : null,
+        cashOuts: matchCashOuts(raw.cashOuts, data.transfers, relayAccount.id),
+      };
+    }
+
+    return NextResponse.json({ date: day, enabledFrom: ACCOUNTS_START_DATE, accounts: list, cashTransfersNetToday, movements, bkashApp });
   } catch (err) {
     if (err.code === '42P01') return NextResponse.json({ date: day, enabledFrom: ACCOUNTS_START_DATE, accounts: [], movements: [], notReady: true });
     return NextResponse.json({ error: err.message }, { status: 500 });

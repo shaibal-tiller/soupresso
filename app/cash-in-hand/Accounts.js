@@ -35,9 +35,9 @@ function AddForm({ ctx }) {
   );
 }
 
-function TransferForm({ ctx }) {
+function TransferForm({ ctx, prefill }) {
   const { t, taka, accounts, active, busy, error, call, cancel } = ctx;
-  const [f, setF] = useState({ date: todayStr(), fromId: '', toId: active[0] ? String(active[0].id) : '', amount: '', charge: '', note: '' });
+  const [f, setF] = useState({ date: todayStr(), fromId: '', toId: active[0] ? String(active[0].id) : '', amount: '', charge: '', note: '', ...prefill });
   const nameOf = (id) => (id === '' ? t('Cash') : accounts.find((a) => String(a.id) === id)?.name || '?');
   const amt = Number(f.amount) || 0; const fee = Number(f.charge) || 0;
   const eff = transferEffect({ amount: amt, charge: fee });
@@ -102,6 +102,38 @@ function AdjustForm({ ctx, account }) {
   );
 }
 
+
+// What the bKash app itself reported (SMS / notification): the real wallet balance, and cash-outs that have no transfer yet.
+function BkashAppCard({ app, account, t, taka, dateNice, onRecord }) {
+  if (!app || (!app.balance && !app.cashOuts?.some((c) => !c.recorded))) return null;
+  const b = app.balance;
+  const open = (app.cashOuts || []).filter((c) => !c.recorded);
+  const off = b && Math.abs(b.difference) >= 1;
+  return (
+    <div className="card" style={{ marginBottom: 10 }}>
+      <div className="card-title">📱 {t('What bKash says')}</div>
+      {b && (
+        <>
+          <div className="step-result"><span>{t('bKash app balance')}</span><strong>{taka(b.amount)}</strong></div>
+          <p className="step-hint" style={{ marginTop: 4 }}>
+            {t('from the bKash message of')} {dateNice(b.date)}{b.time ? `, ${b.time}` : ''}
+            {' · '}{t('books that day')}: {taka(b.booksThatDay)}
+            {' · '}{off ? <b style={{ color: 'var(--red, #b3261e)' }}>{t('difference')} {b.difference > 0 ? '+' : ''}{taka(b.difference)}</b> : <b>✓ {t('matches')}</b>}
+          </p>
+          {off && <p className="step-hint">{t('A small gap during the day is normal (sales are counted for the whole day). A gap that stays means a missing transfer, fee or correction.')}</p>}
+        </>
+      )}
+      {open.map((c) => (
+        <div key={c.id} className="insight" style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ flex: '1 1 200px' }}>
+            {t('Cash-out')} <b>{taka(c.amount)}</b> · {dateNice(c.date)}{c.time ? `, ${c.time}` : ''} — {t('not entered as a transfer yet')}
+          </span>
+          <button type="button" className="btn btn-small" onClick={() => onRecord(c)}>{t('Record transfer')}</button>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function ReconcileForm({ ctx, account }) {
   const { t, taka, busy, error, call, cancel } = ctx;
@@ -273,7 +305,7 @@ export default function Accounts({ cashBalance, onCashChanged, cashLedger }) {
       </div>
 
       {panel === 'add' && <AddForm ctx={ctx} />}
-      {panel === 'transfer' && <TransferForm ctx={ctx} />}
+      {(panel === 'transfer' || panel?.transfer) && <TransferForm ctx={ctx} prefill={panel?.transfer} key={panel?.transfer ? `p${panel.transfer.amount}` : 'plain'} />}
       {adjustAccount && <AdjustForm ctx={ctx} account={adjustAccount} />}
       {reconcileAccount && <ReconcileForm ctx={ctx} account={reconcileAccount} />}
 
@@ -294,6 +326,16 @@ export default function Accounts({ cashBalance, onCashChanged, cashLedger }) {
           </div>
           {tabAccount && (
             <div className="step-result" style={{ marginBottom: 8 }}><span>{t('Balance')}</span><strong>{taka(tabAccount.balance)}</strong></div>
+          )}
+          {tabAccount?.kind === 'bkash' && (
+            <BkashAppCard app={data?.bkashApp} account={tabAccount} t={t} taka={taka} dateNice={dateNice}
+              onRecord={(c) => { setError(null); setPanel({ transfer: { date: c.date, fromId: String(tabAccount.id), toId: '', amount: String(c.amount), charge: c.fee ? String(c.fee) : '', note: t('bKash cash-out') } }); }} />
+          )}
+          {tabAccount?.kind === 'bkash' && tabAccount.relaySplit && (tabAccount.relaySplit.bkash > 0 || tabAccount.relaySplit.npsb > 0) && (
+            <div style={{ display: 'flex', gap: 16, fontSize: 12, color: 'var(--text3)', marginBottom: 10, flexWrap: 'wrap' }}>
+              {tabAccount.relaySplit.bkash > 0 && <span>📱 {t('bKash wallet')}: {taka(tabAccount.relaySplit.bkash)}</span>}
+              {tabAccount.relaySplit.npsb > 0 && <span>🏦 {t('BanglaQR / banks')}: {taka(tabAccount.relaySplit.npsb)}</span>}
+            </div>
           )}
           {tabMoves.length === 0 ? (
             <p style={{ color: 'var(--text2)', fontSize: 13 }}>{t('No activity yet.')}</p>
