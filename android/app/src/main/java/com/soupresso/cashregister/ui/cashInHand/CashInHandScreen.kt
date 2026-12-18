@@ -40,6 +40,7 @@ data class CashInHandUiState(
     val settings: CashInHandSettings? = null,
     val accounts: List<PaymentAccount> = emptyList(),
     val movements: List<AccountMovement> = emptyList(),
+    val bkashApp: BkashApp? = null,
     val period: String = "30d",  // "7d" | "14d" | "30d" | "month" | "all"
     val actionError: String? = null,
     val actionOk: String? = null,
@@ -56,6 +57,7 @@ class CashInHandViewModel : ViewModel() {
         val settings: CashInHandSettings?,
         val accounts: List<PaymentAccount>,
         val movements: List<AccountMovement>,
+        val bkashApp: BkashApp? = null,
     )
 
     fun load() {
@@ -66,7 +68,7 @@ class CashInHandViewModel : ViewModel() {
                 _state.update { it.copy(
                     loading = false, isRefreshing = true,
                     ledger = cached.ledger, settings = cached.settings,
-                    accounts = cached.accounts, movements = cached.movements,
+                    accounts = cached.accounts, movements = cached.movements, bkashApp = cached.bkashApp,
                 ) }
             } else {
                 _state.update { it.copy(loading = true, error = null) }
@@ -81,12 +83,13 @@ class CashInHandViewModel : ViewModel() {
                     settings = cashData?.settings,
                     accounts = acctData?.accounts ?: cashData?.accounts ?: emptyList(),
                     movements = acctData?.movements ?: emptyList(),
+                    bkashApp = acctData?.bkashApp,
                 )
                 AppCache.put(key, fresh)
                 _state.update { it.copy(
                     loading = false, isRefreshing = false, error = null,
                     ledger = fresh.ledger, settings = fresh.settings,
-                    accounts = fresh.accounts, movements = fresh.movements,
+                    accounts = fresh.accounts, movements = fresh.movements, bkashApp = fresh.bkashApp,
                 ) }
             } catch (e: Exception) {
                 if (cached == null) _state.update { it.copy(loading = false, error = e.message) }
@@ -598,6 +601,7 @@ private fun AccountTab(account: PaymentAccount, state: CashInHandUiState, vm: Ca
     var showTransferForm by remember { mutableStateOf(false) }
     var showAdjustForm by remember { mutableStateOf(false) }
     var showReconcileForm by remember { mutableStateOf(false) }
+    var transferPrefill by remember { mutableStateOf<TransferPrefill?>(null) }
     val accountMovements = state.movements.filter { m ->
         when (m.type) {
             "transfer" -> m.fromId == account.id || m.toId == account.id
@@ -619,7 +623,7 @@ private fun AccountTab(account: PaymentAccount, state: CashInHandUiState, vm: Ca
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("Balance", style = MaterialTheme.typography.labelSmall, color = appColors.textSecondary)
-                        val balance = account.opening + account.todaySales + account.todayTransfersNet + account.todayAdjustments
+                        val balance = account.balance ?: (account.opening + account.todaySales + account.todayTransfersNet + account.todayAdjustments)
                         Text(formatTaka(balance), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = BrandGreen)
                     }
                 }
@@ -632,10 +636,17 @@ private fun AccountTab(account: PaymentAccount, state: CashInHandUiState, vm: Ca
             }
         }
 
+        if (account.kind == "bkash" && state.bkashApp != null) item {
+            BkashAppCard(state.bkashApp, onRecord = { c ->
+                transferPrefill = TransferPrefill(c.date, c.amount.toString(), c.fee?.toString() ?: "", "bKash cash-out")
+                showTransferForm = true
+            })
+        }
+
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { showTransferForm = true },
+                    onClick = { transferPrefill = null; showTransferForm = true },
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandGreen),
                 ) { Text("Transfer", style = MaterialTheme.typography.labelSmall) }
@@ -667,8 +678,9 @@ private fun AccountTab(account: PaymentAccount, state: CashInHandUiState, vm: Ca
     if (showTransferForm) TransferSheet(
         account = account,
         allAccounts = state.accounts,
-        onSave = { from, to, amt, charge, note, date -> vm.addTransfer(from, to, amt, charge, note, date); showTransferForm = false },
-        onDismiss = { showTransferForm = false },
+        prefill = transferPrefill,
+        onSave = { from, to, amt, charge, note, date -> vm.addTransfer(from, to, amt, charge, note, date); showTransferForm = false; transferPrefill = null },
+        onDismiss = { showTransferForm = false; transferPrefill = null },
     )
     if (showAdjustForm) AccountAdjustSheet(
         account = account,
@@ -800,15 +812,18 @@ private fun TransferSheet(
     allAccounts: List<PaymentAccount>,
     onSave: (Int?, Int?, String, String, String, String) -> Unit,
     onDismiss: () -> Unit,
+    prefill: TransferPrefill? = null,
 ) {
-    var date by remember { mutableStateOf(todayStr()) }
-    var amount by remember { mutableStateOf("") }
-    var charge by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var direction by remember { mutableStateOf("in") } // "in" = Cash→this, "out" = this→Cash
+    var date by remember { mutableStateOf(prefill?.date ?: todayStr()) }
+    var amount by remember { mutableStateOf(prefill?.amount ?: "") }
+    var charge by remember { mutableStateOf(prefill?.charge ?: "") }
+    var note by remember { mutableStateOf(prefill?.note ?: "") }
+    // "in" = Cash→this, "out" = this→Cash. A prefilled one is a cash-out: money leaves the account into cash.
+    var direction by remember { mutableStateOf(if (prefill != null) "out" else "in") }
     // Other account options (not this one)
     val others = if (account != null) allAccounts.filter { it.id != account.id } else allAccounts
-    var selectedOtherId by remember { mutableStateOf<Int?>(allAccounts.firstOrNull()?.id) }
+    // Nothing is picked up front: a pre-selected account that is this very account would send it to itself.
+    var selectedOtherId by remember { mutableStateOf<Int?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
@@ -974,4 +989,47 @@ private fun AddAccountSheet(onSave: (String, String, String, String) -> Unit, on
 private fun formatDelta(d: Double): String {
     val sign = if (d >= 0) "+" else ""
     return "$sign${formatTaka(d)}"
+}
+
+
+/** Values a transfer sheet starts with (e.g. from a bKash cash-out message). */
+private data class TransferPrefill(val date: String, val amount: String, val charge: String, val note: String)
+
+@Composable
+private fun BkashAppCard(app: BkashApp, onRecord: (BkashCashOut) -> Unit) {
+    val open = app.cashOuts.filter { !it.recorded }
+    if (app.balance == null && open.isEmpty()) return
+    SoupressoCard {
+        CardTitle("📱 What bKash says")
+        app.balance?.let { b ->
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("bKash app balance", style = MaterialTheme.typography.bodyMedium)
+                Text(formatTaka(b.amount), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = BrandGreen)
+            }
+            Text(
+                "From the bKash message of ${dateNice(b.date)}${b.time?.let { ", $it" } ?: ""} · books that day ${formatTaka(b.booksThatDay)}",
+                style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary,
+            )
+            if (kotlin.math.abs(b.difference) >= 1.0) {
+                Text(
+                    "Difference ${if (b.difference > 0) "+" else ""}${formatTaka(b.difference)} — small gaps during the day are normal; one that stays means a missing transfer, fee or correction.",
+                    style = MaterialTheme.typography.bodySmall, color = RedNegative,
+                )
+            } else {
+                Text("✓ Matches the books", style = MaterialTheme.typography.bodySmall, color = GreenPositive)
+            }
+        }
+        open.forEach { c ->
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Cash-out ${formatTaka(c.amount)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text("${dateNice(c.date)}${c.time?.let { ", $it" } ?: ""} · no transfer entered yet", style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary)
+                }
+                OutlinedButton(onClick = { onRecord(c) }, colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandGreen)) {
+                    Text("Record", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
 }

@@ -228,16 +228,42 @@ data class AccountMovement(
     val charge: Double = 0.0,
     val note: String? = null,
     val sender: String? = null,
-    @SerializedName("trx_id") val trxId: String? = null,
-    @SerializedName("balance_after") val balanceAfter: Double? = null,
+    @SerializedName(value = "trxId", alternate = ["trx_id"]) val trxId: String? = null,
+    @SerializedName(value = "balanceAfter", alternate = ["balance_after"]) val balanceAfter: Double? = null,
     val source: String? = null,
     val state: String? = null,
+)
+
+/** The latest wallet balance bKash itself reported (SMS), next to what the books say for that day. */
+data class BkashAppBalance(
+    val amount: Double,
+    val date: String,
+    val time: String? = null,
+    val trxId: String? = null,
+    val booksThatDay: Double = 0.0,
+    val difference: Double = 0.0,
+)
+
+/** A bKash cash-out message; [recorded] = a bKash → cash transfer for it already exists. */
+data class BkashCashOut(
+    val id: Int,
+    val amount: Double,
+    val fee: Double? = null,
+    val date: String,
+    val time: String? = null,
+    val recorded: Boolean = false,
+)
+
+data class BkashApp(
+    val balance: BkashAppBalance? = null,
+    val cashOuts: List<BkashCashOut> = emptyList(),
 )
 
 data class AccountsNowResponse(
     val accounts: List<PaymentAccount> = emptyList(),
     val movements: List<AccountMovement> = emptyList(),
     @SerializedName("cashTransfersNetToday") val cashTransfersNetToday: Double = 0.0,
+    val bkashApp: BkashApp? = null,
 )
 
 data class PaymentAccount(
@@ -248,10 +274,13 @@ data class PaymentAccount(
     @SerializedName("starting_date") val startingDate: String,
     val active: Boolean,
     val opening: Double = 0.0,
-    @SerializedName("today_sales") val todaySales: Double = 0.0,
-    @SerializedName("today_transfers_net") val todayTransfersNet: Double = 0.0,
-    @SerializedName("today_adjustments") val todayAdjustments: Double = 0.0,
+    // The server sends camelCase (todaySales …); the snake_case names are kept as alternates.
+    @SerializedName(value = "todaySales", alternate = ["today_sales"]) val todaySales: Double = 0.0,
+    @SerializedName(value = "todayTransfersNet", alternate = ["today_transfers_net"]) val todayTransfersNet: Double = 0.0,
+    @SerializedName(value = "todayAdjustments", alternate = ["today_adjustments"]) val todayAdjustments: Double = 0.0,
     @SerializedName("relay_from") val relayFrom: String? = null,
+    /** Balance at the end of the day asked for, as the server computed it. */
+    val balance: Double? = null,
 )
 
 data class PaymentAccountsResponse(
