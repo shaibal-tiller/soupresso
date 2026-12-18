@@ -26,6 +26,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.soupresso.cashregister.data.api.ApiClient
 import com.soupresso.cashregister.data.cache.AppCache
 import com.soupresso.cashregister.data.model.BazarCategory
+import com.soupresso.cashregister.util.matchesSearch
 import com.soupresso.cashregister.data.model.BazarItem
 import com.soupresso.cashregister.ui.components.*
 import com.soupresso.cashregister.ui.theme.*
@@ -65,7 +66,7 @@ class BazarItemsViewModel : ViewModel() {
         s.items.filter { item ->
             (s.showInactive || item.active) &&
             (s.selectedCat == null || item.category == s.selectedCat) &&
-            (s.query.isBlank() || item.name.contains(s.query, ignoreCase = true) || item.nameBn?.contains(s.query) == true)
+            (s.query.isBlank() || matchesSearch(item, s.query))
         }
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
@@ -105,8 +106,10 @@ class BazarItemsViewModel : ViewModel() {
     fun setShowInactive(v: Boolean) = _state.update { it.copy(showInactive = v) }
     fun clearResult() = _state.update { it.copy(actionOk = null, actionError = null) }
 
+    // `aliases` = the comma-separated text from the form, or null to leave the alternate names untouched
+    // (the ★ / active toggles, and a form whose alias box wasn't changed).
     fun saveItem(id: Int?, name: String, nameBn: String, unit: String, icon: String, category: String,
-                 isFrequent: Boolean, active: Boolean, expenseType: String?) {
+                 isFrequent: Boolean, active: Boolean, expenseType: String?, aliases: String? = null) {
         viewModelScope.launch {
             try {
                 val body: Map<String, Any?> = mapOf(
@@ -114,11 +117,15 @@ class BazarItemsViewModel : ViewModel() {
                     "unit" to unit, "icon" to icon.ifBlank { null }, "category" to category,
                     "isFrequent" to isFrequent, "active" to active,
                     "expenseType" to expenseType?.ifBlank { null },
+                    "aliases" to aliases,
                 )
                 val resp = if (id == null) ApiClient.bazar().saveItem(body.filterValues { it != null }.mapValues { it.value!! })
                            else ApiClient.bazar().updateItem(body.filterValues { it != null }.mapValues { it.value!! })
                 if (resp.isSuccessful) { _state.update { it.copy(actionOk = if (id == null) "Item created" else "Item updated") }; AppCache.invalidate("bazar_items"); load() }
-                else _state.update { it.copy(actionError = "Save failed (${resp.code()})") }
+                else {
+                    val server = try { resp.errorBody()?.string()?.let { Regex("\"error\"\\s*:\\s*\"([^\"]+)\"").find(it)?.groupValues?.get(1) } } catch (_: Exception) { null }
+                    _state.update { it.copy(actionError = server ?: "Save failed (${resp.code()})") }
+                }
             } catch (e: Exception) { _state.update { it.copy(actionError = e.message) } }
         }
     }
@@ -246,8 +253,8 @@ fun BazarItemsScreen(
             ItemFormSheet(
                 item = null,
                 categories = state.categories.map { it.name }.distinct(),
-                onSave = { name, nameBn, unit, icon, cat, frequent, active, expType ->
-                    vm.saveItem(null, name, nameBn, unit, icon, cat, frequent, active, expType)
+                onSave = { name, nameBn, unit, icon, cat, frequent, active, expType, aliases ->
+                    vm.saveItem(null, name, nameBn, unit, icon, cat, frequent, active, expType, aliases)
                     showAddForm = false
                 },
                 onDismiss = { showAddForm = false },
@@ -257,8 +264,8 @@ fun BazarItemsScreen(
             ItemFormSheet(
                 item = item,
                 categories = state.categories.map { it.name }.distinct(),
-                onSave = { name, nameBn, unit, icon, cat, frequent, active, expType ->
-                    vm.saveItem(item.id, name, nameBn, unit, icon, cat, frequent, active, expType)
+                onSave = { name, nameBn, unit, icon, cat, frequent, active, expType, aliases ->
+                    vm.saveItem(item.id, name, nameBn, unit, icon, cat, frequent, active, expType, aliases)
                     editingItem = null
                 },
                 onDismiss = { editingItem = null },
@@ -356,11 +363,13 @@ private fun BazarItemCard(
 private fun ItemFormSheet(
     item: BazarItem?,
     categories: List<String>,
-    onSave: (String, String, String, String, String, Boolean, Boolean, String?) -> Unit,
+    onSave: (String, String, String, String, String, Boolean, Boolean, String?, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf(item?.name ?: "") }
     var nameBn by remember { mutableStateOf(item?.nameBn ?: "") }
+    val originalAliases = item?.aliases?.joinToString(", ") ?: ""
+    var aliases by remember { mutableStateOf(originalAliases) }
     var unit by remember { mutableStateOf(item?.unit ?: "") }
     var icon by remember { mutableStateOf(item?.icon ?: "") }
     var category by remember { mutableStateOf(item?.category ?: categories.firstOrNull() ?: "") }
@@ -377,6 +386,14 @@ private fun ItemFormSheet(
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(value = nameBn, onValueChange = { nameBn = it }, label = { Text("Bangla Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = aliases, onValueChange = { aliases = it },
+                label = { Text("Also known as (hidden)") },
+                placeholder = { Text("moida, maida, ময়দা") },
+                supportingText = { Text("Comma-separated. Only used when searching — never shown.") },
+                modifier = Modifier.fillMaxWidth(), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen),
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unit (kg, pcs, ltr…)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandGreen))
             Spacer(Modifier.height(8.dp))
@@ -429,7 +446,9 @@ private fun ItemFormSheet(
 
             Spacer(Modifier.height(16.dp))
             Button(
-                onClick = { onSave(name, nameBn, unit, icon, category, isFrequent, active, expenseType.ifBlank { null }) },
+                // only send the alternate names when they were touched, so an untouched form never depends on them
+                onClick = { onSave(name, nameBn, unit, icon, category, isFrequent, active, expenseType.ifBlank { null },
+                    if (aliases.trim() == originalAliases.trim()) null else aliases) },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = BrandGreen, contentColor = androidx.compose.ui.graphics.Color.White),
                 enabled = name.isNotBlank() && unit.isNotBlank() && category.isNotBlank(),

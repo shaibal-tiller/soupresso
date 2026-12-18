@@ -394,9 +394,8 @@ private fun BazarItemPickerSheet(
     var showNew by remember { mutableStateOf(false) }
 
     val shown = when {
-        query.isNotBlank() -> active.filter {
-            it.name.contains(query.trim(), ignoreCase = true) || (it.nameBn?.contains(query.trim()) == true)
-        }
+        // name, Bangla name or hidden alternate name; forgives a typo; best match first
+        query.isNotBlank() -> searchCatalog(active, query)
         view == "★" -> active.filter { it.isFrequent }
         view == "ALL" -> active
         else -> active.filter { it.category == view }

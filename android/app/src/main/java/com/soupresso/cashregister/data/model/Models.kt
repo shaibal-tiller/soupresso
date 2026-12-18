@@ -142,6 +142,8 @@ data class BazarItem(
     @SerializedName("sort_order") val sortOrder: Int = 0,
     @SerializedName("is_frequent") val isFrequent: Boolean = false,
     @SerializedName("expense_type") val expenseType: String? = null,
+    // Hidden alternate names (moida / maida for AP Flour) — only used when searching, never shown.
+    val aliases: List<String> = emptyList(),
     // Last unit/price actually paid (server-computed) — used to pre-fill a new basket line, like the web picker.
     @SerializedName("recent_unit") val recentUnit: String? = null,
     @SerializedName("recent_price") val recentPrice: Double? = null,
