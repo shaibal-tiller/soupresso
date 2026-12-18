@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -285,33 +288,47 @@ fun EntryScreen(
                 modifier = Modifier.fillMaxSize(),
                 beyondBoundsPageCount = 1,
             ) { page ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    when (steps[page]) {
-                        WizardStep.BOX_COUNT -> BoxCountStep(state, vm)
-                        WizardStep.BAZAR -> BazarStep(state, vm)
-                        WizardStep.SALES -> SalesStep(state, vm)
-                        WizardStep.BAZAR_ADVANCE -> BazarAdvanceStep(state, vm)
-                        WizardStep.BHANGTI -> BhangtiStep(state, vm)
-                        WizardStep.REVIEW -> ReviewStep(state, vm)
+                val scroll = rememberScrollState()
+                Box(Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scroll)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        when (steps[page]) {
+                            WizardStep.BOX_COUNT -> BoxCountStep(state, vm)
+                            WizardStep.BAZAR -> BazarStep(state, vm)
+                            WizardStep.SALES -> SalesStep(state, vm)
+                            WizardStep.BAZAR_ADVANCE -> BazarAdvanceStep(state, vm)
+                            WizardStep.BHANGTI -> BhangtiStep(state, vm)
+                            WizardStep.REVIEW -> ReviewStep(state, vm, readOnly)
+                        }
+                        Spacer(Modifier.height(16.dp))
                     }
-                    Spacer(Modifier.height(16.dp))
+                    // Read-only: absorb taps so no field can be edited, but hand vertical drags to the
+                    // page's scroll state so the entry can still be scrolled (horizontal swipes fall
+                    // through to the pager).
+                    if (readOnly) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .scrollable(
+                                    orientation = Orientation.Vertical,
+                                    state = rememberScrollableState { delta ->
+                                        scroll.dispatchRawDelta(-delta)
+                                        delta
+                                    },
+                                )
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {},
+                                )
+                        )
+                    }
                 }
-            }
-            // Absorb all taps in read-only mode so no field can be edited
-            if (readOnly) {
-                Box(
-                    Modifier.fillMaxSize().clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() },
-                        onClick = {},
-                    )
-                )
             }
             } // end Box
         }

@@ -711,7 +711,7 @@ internal fun BhangtiStep(state: EntryState, vm: EntryViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ReviewStep(state: EntryState, vm: EntryViewModel) {
+internal fun ReviewStep(state: EntryState, vm: EntryViewModel, readOnly: Boolean = false) {
     val sm = state.summary()
     val digital = state.digitalTotal
     val totalSalesAll = sm.totalSales + digital
@@ -801,7 +801,7 @@ internal fun ReviewStep(state: EntryState, vm: EntryViewModel) {
 
     if (state.saveError != null) InsightBanner(state.saveError, InsightType.Error)
 
-    Button(
+    if (!readOnly) Button(
         onClick = { vm.save() }, enabled = !state.saving,
         modifier = Modifier.fillMaxWidth().height(52.dp),
         colors = ButtonDefaults.buttonColors(containerColor = BrandGreen, contentColor = Color.White), shape = RoundedCornerShape(12.dp),
